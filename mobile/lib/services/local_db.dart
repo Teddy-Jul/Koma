@@ -1,0 +1,210 @@
+import 'package:path/path.dart' as p;
+import 'package:sqflite/sqflite.dart';
+
+import '../models/manga.dart';
+
+class LocalDb {
+  LocalDb._();
+  static final LocalDb instance = LocalDb._();
+
+  Database? _db;
+  bool _dbUnavailable = false;
+  final Map<String, String> _fallbackSettings = {};
+  final List<Map<String, dynamic>> _fallbackLogs = [];
+
+  Future<Database?> get db async {
+    if (_db != null) return _db!;
+    if (_dbUnavailable) return null;
+    try {
+      final dbPath = await getDatabasesPath();
+      _db = await openDatabase(
+        p.join(dbPath, 'komik_reader.db'),
+        version: 1,
+        onCreate: (db, version) async {
+        await db.execute('''
+          CREATE TABLE bookmarks (
+            manga_id TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            source_name TEXT NOT NULL,
+            title TEXT NOT NULL,
+            cover_url TEXT,
+            last_known_chapter TEXT,
+            last_chapter_number REAL NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (source_id, manga_id)
+          )
+        ''');
+
+        await db.execute('''
+          CREATE TABLE history (
+            manga_id TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            source_name TEXT NOT NULL,
+            title TEXT NOT NULL,
+            cover_url TEXT,
+            chapter_id TEXT NOT NULL,
+            chapter_number TEXT NOT NULL,
+            read_at INTEGER NOT NULL,
+            PRIMARY KEY (source_id, manga_id)
+          )
+        ''');
+
+        await db.execute('''
+          CREATE TABLE settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+          )
+        ''');
+
+        await db.execute('''
+          CREATE TABLE logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            level TEXT NOT NULL,
+            tag TEXT NOT NULL,
+            message TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+          )
+        ''');
+        },
+      );
+      return _db!;
+    } catch (_) {
+      _dbUnavailable = true;
+      return null;
+    }
+  }
+
+  // --- Bookmarks ---
+  Future<List<BookmarkItem>> getBookmarks() async {
+    final database = await db;
+    if (database == null) return [];
+    final rows = await database.query('bookmarks', orderBy: 'updated_at DESC');
+    return rows.map(BookmarkItem.fromMap).toList();
+  }
+
+  Future<bool> isBookmarked(String sourceId, String mangaId) async {
+    final database = await db;
+    if (database == null) return false;
+    final rows = await database.query(
+      'bookmarks',
+      where: 'source_id = ? AND manga_id = ?',
+      whereArgs: [sourceId, mangaId],
+      limit: 1,
+    );
+    return rows.isNotEmpty;
+  }
+
+  Future<void> upsertBookmark(BookmarkItem item) async {
+    final database = await db;
+    if (database == null) return;
+    await database.insert(
+      'bookmarks',
+      item.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> removeBookmark(String sourceId, String mangaId) async {
+    final database = await db;
+    if (database == null) return;
+    await database.delete(
+      'bookmarks',
+      where: 'source_id = ? AND manga_id = ?',
+      whereArgs: [sourceId, mangaId],
+    );
+  }
+
+  // --- Reading History ---
+  Future<List<HistoryItem>> getHistory() async {
+    final database = await db;
+    if (database == null) return [];
+    final rows = await database.query('history', orderBy: 'read_at DESC', limit: 100);
+    return rows.map(HistoryItem.fromMap).toList();
+  }
+
+  Future<void> saveHistory(HistoryItem item) async {
+    final database = await db;
+    if (database == null) return;
+    await database.insert(
+      'history',
+      item.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  // --- Settings ---
+  Future<String> getSetting(String key, String fallback) async {
+    final database = await db;
+    if (database == null) return _fallbackSettings[key] ?? fallback;
+    final rows = await database.query(
+      'settings',
+      where: 'key = ?',
+      whereArgs: [key],
+      limit: 1,
+    );
+    if (rows.isEmpty) return fallback;
+    return rows.first['value'] as String? ?? fallback;
+  }
+
+  Future<void> setSetting(String key, String value) async {
+    final database = await db;
+    if (database == null) {
+      _fallbackSettings[key] = value;
+      return;
+    }
+    await database.insert(
+      'settings',
+      {'key': key, 'value': value},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  // --- App Logs ---
+  Future<void> insertLog(String level, String tag, String message) async {
+    final database = await db;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (database == null) {
+      _fallbackLogs.insert(0, {
+        'level': level,
+        'tag': tag,
+        'message': message,
+        'created_at': now,
+      });
+      return;
+    }
+    await database.insert('logs', {
+      'level': level,
+      'tag': tag,
+      'message': message,
+      'created_at': now,
+    });
+    // Keep at most 500 recent log entries
+    await database.execute(
+      'DELETE FROM logs WHERE id NOT IN (SELECT id FROM logs ORDER BY id DESC LIMIT 500)',
+    );
+  }
+
+  Future<List<Map<String, dynamic>>> getLogs({String? level}) async {
+    final database = await db;
+    if (database == null) return _fallbackLogs;
+    if (level != null && level != 'ALL') {
+      return database.query(
+        'logs',
+        where: 'level = ?',
+        whereArgs: [level],
+        orderBy: 'id DESC',
+        limit: 300,
+      );
+    }
+    return database.query('logs', orderBy: 'id DESC', limit: 300);
+  }
+
+  Future<void> clearLogs() async {
+    final database = await db;
+    if (database == null) {
+      _fallbackLogs.clear();
+      return;
+    }
+    await database.delete('logs');
+  }
+}

@@ -1,0 +1,13 @@
+# Rust backend
+backend/target/
+backend/custom_sources.json
+
+# Flutter / Dart
+mobile/.dart_tool/
+mobile/.flutter-plugins
+mobile/.flutter-plugins-dependencies
+mobile/build/
+mobile/android/.gradle/
+mobile/android/local.properties
+*.iml
+.DS_Store
