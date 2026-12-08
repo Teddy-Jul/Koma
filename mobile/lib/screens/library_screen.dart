@@ -25,11 +25,38 @@ class _LibraryScreenState extends State<LibraryScreen>
   void initState() {
     super.initState();
     _tabCtrl = TabController(length: 2, vsync: this);
+    _tabCtrl.addListener(() {
+      if (mounted) setState(() {});
+    });
     _loadData();
+    LocalDb.instance.libraryRevision.addListener(_loadData);
+  }
+
+  Future<bool> _confirmDelete(String title, String message) async {
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    return result == true;
   }
 
   @override
   void dispose() {
+    LocalDb.instance.libraryRevision.removeListener(_loadData);
     _tabCtrl.dispose();
     super.dispose();
   }
@@ -76,6 +103,20 @@ class _LibraryScreenState extends State<LibraryScreen>
       appBar: AppBar(
         title: const Text('Library'),
         actions: [
+          if (_tabCtrl.index == 1 && _history.isNotEmpty)
+            IconButton(
+              icon: const Icon(Icons.delete_sweep_outlined),
+              tooltip: 'Clear history',
+              onPressed: () async {
+                final ok = await _confirmDelete(
+                  'Clear Reading History',
+                  'Remove all reading history entries?',
+                );
+                if (ok) {
+                  await LocalDb.instance.clearHistory();
+                }
+              },
+            ),
           if (_checkingUpdates)
             const Padding(
               padding: EdgeInsets.all(14),
@@ -142,13 +183,16 @@ class _LibraryScreenState extends State<LibraryScreen>
             subtitle: Text(
               '${bm.sourceName}${bm.lastKnownChapter != null ? ' • ${bm.lastKnownChapter}' : ''}',
             ),
-            trailing: IconButton(
-              icon: const Icon(Icons.delete_outline),
-              onPressed: () async {
+            trailing: const Icon(Icons.chevron_right),
+            onLongPress: () async {
+              final ok = await _confirmDelete(
+                'Remove Bookmark',
+                'Remove "${bm.title}" from bookmarks?',
+              );
+              if (ok) {
                 await LocalDb.instance.removeBookmark(bm.sourceId, bm.mangaId);
-                await _loadData();
-              },
-            ),
+              }
+            },
             onTap: () async {
               await Navigator.of(context).push(
                 MaterialPageRoute(
@@ -194,6 +238,16 @@ class _LibraryScreenState extends State<LibraryScreen>
           ),
           title: Text(h.title, maxLines: 1, overflow: TextOverflow.ellipsis),
           subtitle: Text('${h.sourceName} • Last read: Ch. ${h.chapterNumber}'),
+          trailing: const Icon(Icons.chevron_right),
+          onLongPress: () async {
+            final ok = await _confirmDelete(
+              'Remove History',
+              'Remove "${h.title}" from reading history?',
+            );
+            if (ok) {
+              await LocalDb.instance.removeHistory(h.sourceId, h.mangaId);
+            }
+          },
           onTap: () async {
             await Navigator.of(context).push(
               MaterialPageRoute(

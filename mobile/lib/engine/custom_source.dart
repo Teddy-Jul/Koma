@@ -1,8 +1,9 @@
+import 'dart:convert';
 import 'package:html/parser.dart' as html_parser;
-import 'package:http/http.dart' as http;
 
 import '../models/manga.dart';
 import 'compare.dart';
+import 'http_client.dart';
 import 'manga_source.dart';
 import 'security.dart';
 
@@ -15,6 +16,7 @@ class CustomSourceConfig {
   final List<String> langs;
   final String description;
   final SitePreset preset;
+  final Map<String, String> selectors;
 
   const CustomSourceConfig({
     required this.id,
@@ -23,6 +25,7 @@ class CustomSourceConfig {
     required this.langs,
     required this.description,
     required this.preset,
+    this.selectors = const {},
   });
 
   Map<String, dynamic> toMap() => {
@@ -31,15 +34,30 @@ class CustomSourceConfig {
         'base_url': baseUrl,
         'langs': langs.join(','),
         'description': description,
-        'preset': preset.name,
+        'preset': selectors.isEmpty
+            ? preset.name
+            : '${preset.name}|${jsonEncode(selectors)}',
       };
 
   factory CustomSourceConfig.fromMap(Map<String, dynamic> map) {
-    final presetStr = map['preset'] as String? ?? 'generic';
+    final rawPreset = map['preset'] as String? ?? 'generic';
+    final parts = rawPreset.split('|');
+    final presetStr = parts.first;
     final preset = SitePreset.values.firstWhere(
       (p) => p.name == presetStr,
       orElse: () => SitePreset.generic,
     );
+    var parsedSelectors = <String, String>{};
+    if (parts.length > 1) {
+      try {
+        final decoded = jsonDecode(parts.sublist(1).join('|'));
+        if (decoded is Map) {
+          parsedSelectors = decoded.map(
+            (k, v) => MapEntry(k.toString(), v.toString()),
+          );
+        }
+      } catch (_) {}
+    }
     return CustomSourceConfig(
       id: map['id'] as String? ?? '',
       name: map['name'] as String? ?? '',
@@ -51,6 +69,27 @@ class CustomSourceConfig {
           .toList(),
       description: map['description'] as String? ?? '',
       preset: preset,
+      selectors: parsedSelectors,
+    );
+  }
+
+  factory CustomSourceConfig.fromJson(Map<String, dynamic> json) {
+    final presetStr = json['preset'] as String? ?? 'generic';
+    final preset = SitePreset.values.firstWhere(
+      (p) => p.name == presetStr,
+      orElse: () => SitePreset.generic,
+    );
+    final rawSel = json['selectors'] as Map<String, dynamic>? ?? {};
+    return CustomSourceConfig(
+      id: json['id'] as String? ?? '',
+      name: json['name'] as String? ?? '',
+      baseUrl: json['base_url'] as String? ?? '',
+      langs: (json['langs'] as List<dynamic>? ?? ['en'])
+          .map((e) => e.toString())
+          .toList(),
+      description: json['description'] as String? ?? '',
+      preset: preset,
+      selectors: rawSel.map((k, v) => MapEntry(k, v.toString())),
     );
   }
 }
@@ -85,7 +124,7 @@ Future<CustomSourceConfig> buildCustomConfigFromUrl({
   final parsed = SecurityGuard.validateExternalUrl(formatted);
   final baseUrl = '${parsed.scheme}://${parsed.host}';
 
-  final res = await http.get(
+  final res = await AppHttpClient.instance.client.get(
     Uri.parse(baseUrl),
     headers: const {
       'User-Agent':
@@ -134,7 +173,9 @@ class CustomSiteSource extends MangaSource {
       };
 
   Future<String> _fetchHtml(String url) async {
-    final res = await http.get(Uri.parse(url), headers: imageHeaders).timeout(_timeout);
+    final res = await AppHttpClient.instance.client
+        .get(Uri.parse(url), headers: imageHeaders)
+        .timeout(_timeout);
     if (res.statusCode != 200) {
       throw Exception('${config.name} HTTP ${res.statusCode}');
     }
@@ -158,16 +199,25 @@ class CustomSiteSource extends MangaSource {
         .replaceFirst(RegExp(r'/$'), '');
   }
 
+  /// Preserve full path for chapter URLs (e.g. `manga/magic-emperor/chapter-945`)
+  /// so Madara/MangaStream/custom sites do not lose their route prefix.
+  String _chapterPath(String? href) {
+    if (href == null || href.isEmpty) return '';
+    final uri = Uri.tryParse(href.trim());
+    final path = uri != null ? uri.path : href.trim();
+    return path.replaceAll(RegExp(r'^/+|/+$'), '');
+  }
+
   List<MangaSummary> _parseCards(String body) {
     final doc = html_parser.parse(body);
     late String cardSel, linkSel, titleSel, imgSel, chSel;
     switch (config.preset) {
       case SitePreset.komiku:
-        cardSel = '.bge';
-        linkSel = '.kan a, .bgei a, a';
-        titleSel = '.kan h3, h3, h4';
-        imgSel = '.bgei img, img';
-        chSel = '.new1 a, .up';
+        cardSel = '.bge, article.ls2, .ls4';
+        linkSel = '.kan a, .bgei a, .ls2v a, .ls2j h3 a, a';
+        titleSel = '.kan h3, .ls2j h3 a, h3, h4';
+        imgSel = '.bgei img, .ls2v img, img';
+        chSel = '.new1 a, .up, .ls2l';
         break;
       case SitePreset.mangaStream:
         cardSel = '.bs, .utao .uta';
@@ -192,16 +242,31 @@ class CustomSiteSource extends MangaSource {
         break;
     }
 
+    cardSel = config.selectors['card'] ?? cardSel;
+    linkSel = config.selectors['link'] ?? linkSel;
+    titleSel = config.selectors['title'] ?? titleSel;
+    imgSel = config.selectors['image'] ?? imgSel;
+    chSel = config.selectors['chapter'] ?? chSel;
+
     final results = <MangaSummary>[];
     final seen = <String>{};
     for (final card in doc.querySelectorAll(cardSel)) {
-      final id = _slug(card.querySelector(linkSel)?.attributes['href']);
+      final href =
+          card.attributes['href'] ?? card.querySelector(linkSel)?.attributes['href'];
+      final id = _slug(href);
       if (id.isEmpty || !seen.add(id)) continue;
 
-      final title = card.querySelector(titleSel)?.text.trim() ?? '';
+      final img = card.querySelector(imgSel);
+      var title = card.querySelector(titleSel)?.text.trim() ?? '';
+      if (title.isEmpty) {
+        title = (img?.attributes['alt'] ?? card.attributes['title'] ?? '').trim();
+      }
+      // Strip concatenated type badge prefixes like "ManhuaMagic Emperor"
+      title = title
+          .replaceFirst(RegExp(r'^(Manga|Manhwa|Manhua)(?=[A-Z0-9])'), '')
+          .trim();
       if (title.isEmpty || title.length > 140) continue;
 
-      final img = card.querySelector(imgSel);
       final coverUrl = _normalizeUrl(
         img?.attributes['data-src'] ??
             img?.attributes['data-lazy-src'] ??
@@ -228,21 +293,21 @@ class CustomSiteSource extends MangaSource {
 
   @override
   Future<List<MangaSummary>> getLatest(int page, List<String> langs) async {
-    final url = switch (config.preset) {
-      SitePreset.komiku =>
-        page <= 1 ? '$_base/pustaka/' : '$_base/pustaka/page/$page/',
-      SitePreset.mangaStream || SitePreset.madara =>
-        page <= 1 ? '$_base/manga/' : '$_base/manga/page/$page/',
-      SitePreset.generic => _base,
-    };
+    final customLatest = config.selectors['latestPath'];
+    final url = (customLatest != null && customLatest.isNotEmpty)
+        ? '$_base/$customLatest'
+        : switch (config.preset) {
+            SitePreset.komiku =>
+              page <= 1 ? '$_base/pustaka/' : '$_base/pustaka/page/$page/',
+            SitePreset.mangaStream || SitePreset.madara =>
+              page <= 1 ? '$_base/manga/' : '$_base/manga/page/$page/',
+            SitePreset.generic => _base,
+          };
     try {
-      return _parseCards(await _fetchHtml(url));
-    } catch (_) {
-      if (url != _base) {
-        return _parseCards(await _fetchHtml(_base));
-      }
-      rethrow;
-    }
+      final cards = _parseCards(await _fetchHtml(url));
+      if (cards.isNotEmpty || url == _base) return cards;
+    } catch (_) {}
+    return _parseCards(await _fetchHtml(_base));
   }
 
   @override
@@ -252,21 +317,48 @@ class CustomSiteSource extends MangaSource {
     List<String> langs,
   ) async {
     final encoded = Uri.encodeQueryComponent(query);
-    final url = config.preset == SitePreset.madara
-        ? '$_base/?s=$encoded&post_type=wp-manga'
-        : '$_base/?s=$encoded';
+    final customSearch = config.selectors['searchPath'];
+    final url = (customSearch != null && customSearch.isNotEmpty)
+        ? '$_base/${customSearch.replaceAll('{query}', encoded)}'
+        : (config.preset == SitePreset.madara
+            ? '$_base/?s=$encoded&post_type=wp-manga'
+            : '$_base/?s=$encoded');
     return _parseCards(await _fetchHtml(url));
   }
 
   @override
   Future<MangaDetail> getMangaDetails(String mangaId, List<String> langs) async {
     final clean = mangaId.replaceAll(RegExp(r'^/+|/+$'), '');
-    final prefix = config.preset == SitePreset.mangaStream ? 'komik' : 'manga';
-    late String body;
-    try {
-      body = await _fetchHtml('$_base/$prefix/$clean/');
-    } catch (_) {
-      body = await _fetchHtml('$_base/manga/$clean/');
+    final detailPath = config.selectors['detailPath'];
+    final candidates = <String>[
+      if (detailPath != null && detailPath.isNotEmpty) ...[
+        '$_base/$detailPath/$clean',
+        '$_base/$detailPath/$clean/',
+      ],
+      if (config.preset == SitePreset.mangaStream) ...[
+        '$_base/komik/$clean/',
+        '$_base/komik/$clean',
+      ],
+      '$_base/manga/$clean/',
+      '$_base/manga/$clean',
+      '$_base/komik/$clean/',
+      '$_base/komik/$clean',
+      '$_base/series/$clean/',
+      '$_base/series/$clean',
+    ];
+
+    String? body;
+    Object? lastErr;
+    for (final url in candidates.toSet()) {
+      try {
+        body = await _fetchHtml(url);
+        break;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    if (body == null) {
+      throw lastErr ?? Exception('${config.name} detail HTTP 404');
     }
     final doc = html_parser.parse(body);
 
@@ -289,21 +381,47 @@ class CustomSiteSource extends MangaSource {
 
     final chapters = <ChapterSummary>[];
     final seen = <String>{};
-    for (final a in doc.querySelectorAll(
-      '#chapterlist li a, .wp-manga-chapter a, #Daftar_Chapter td.judulseries a',
-    )) {
-      final chId = _slug(a.attributes['href']);
+    final chapterSelector = config.selectors['chapterLink'] ??
+        "#chapterlist li a, .wp-manga-chapter a, #Daftar_Chapter td.judulseries a, a[href*='/chapter/'], a[href*='-chapter-']";
+    for (final a in doc.querySelectorAll(chapterSelector)) {
+      final chId = _chapterPath(a.attributes['href']);
       if (chId.isEmpty || !seen.add(chId)) continue;
-      final rawTitle = a.text.trim();
-      final num = parseChapterNumber(rawTitle);
+
+      // Prefer chapter number from URL slug (e.g. "...-chapter-946") so
+      // concatenated relative dates like "Chapter 9461 hari yang lalu" do not
+      // corrupt the number into 9461.
+      final slugMatch =
+          RegExp(r'(?:chapter|ch)[-_](\d+(?:\.\d+)?)', caseSensitive: false)
+              .firstMatch(chId);
+      final rawText = a.text.trim();
+      final cleanTitle = rawText
+          .replaceFirst(
+            RegExp(
+              r'\s*\d+\s*(?:hari|minggu|bulan|tahun|jam|menit|detik)\s*yang\s*lalu.*$',
+              caseSensitive: false,
+            ),
+            '',
+          )
+          .replaceFirst(
+            RegExp(
+              r'\s*\d+\s*(?:day|week|month|year|hour|minute)s?\s*ago.*$',
+              caseSensitive: false,
+            ),
+            '',
+          )
+          .trim();
+
+      final num = slugMatch != null
+          ? (double.tryParse(slugMatch.group(1)!) ?? 0.0)
+          : parseChapterNumber(cleanTitle);
       final number = num > 0
           ? (num == num.roundToDouble() ? num.toInt().toString() : num.toString())
-          : rawTitle;
+          : (cleanTitle.isNotEmpty ? cleanTitle : chId);
       chapters.add(
         ChapterSummary(
           id: chId,
           number: number,
-          title: rawTitle,
+          title: 'Chapter $number',
           lang: config.langs.isNotEmpty ? config.langs.first : null,
         ),
       );
@@ -325,18 +443,46 @@ class CustomSiteSource extends MangaSource {
   @override
   Future<ChapterPages> getChapterPages(String chapterId, {String? mangaId}) async {
     final clean = chapterId.replaceAll(RegExp(r'^/+|/+$'), '');
-    final body = await _fetchHtml('$_base/$clean/');
+    final candidates = <String>[
+      '$_base/$clean',
+      '$_base/$clean/',
+      if (!clean.startsWith('manga/')) '$_base/manga/$clean/',
+      if (mangaId != null && mangaId.isNotEmpty && !clean.contains('/'))
+        '$_base/manga/$mangaId/$clean/',
+    ];
+
+    String? body;
+    Object? lastErr;
+    for (final url in candidates) {
+      try {
+        body = await _fetchHtml(url);
+        break;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    if (body == null) {
+      throw lastErr ?? Exception('${config.name} failed to load chapter');
+    }
+
     final doc = html_parser.parse(body);
 
     final title = doc.querySelector('h1, .entry-title')?.text.trim() ?? clean;
+    final pageSelector = config.selectors['pageImage'] ??
+        '#readerarea img, .reading-content img, #Baca_Komik img, main img';
     final pages = doc
-        .querySelectorAll('#readerarea img, .reading-content img, #Baca_Komik img')
+        .querySelectorAll(pageSelector)
         .map((img) => _normalizeUrl(
               img.attributes['data-src'] ??
                   img.attributes['data-lazy-src'] ??
                   img.attributes['src'],
             ))
-        .where((u) => u.isNotEmpty && !u.contains('loading'))
+        .where((u) =>
+            u.isNotEmpty &&
+            !u.contains('loading') &&
+            !u.contains('logo') &&
+            !u.contains('avatar') &&
+            !u.endsWith('.svg'))
         .toList();
 
     return ChapterPages(
@@ -351,35 +497,115 @@ class CustomSiteSource extends MangaSource {
 
 List<CustomSourceConfig> builtinCatalog() => const [
       CustomSourceConfig(
-        id: 'komiku-org',
-        name: 'Komiku.org',
-        baseUrl: 'https://komiku.org',
-        langs: ['id'],
-        description: 'Komiku mirror (.org) Indonesian manga & manhwa',
-        preset: SitePreset.komiku,
+        id: 'mangadex',
+        name: 'MangaDex',
+        baseUrl: 'https://mangadex.org',
+        langs: ['en', 'id'],
+        description: 'Official MangaDex API (English & Indonesian)',
+        preset: SitePreset.generic,
       ),
       CustomSourceConfig(
-        id: 'keikomik',
-        name: 'KeiKomik',
-        baseUrl: 'https://keikomik.com',
+        id: 'komikindo',
+        name: 'Komikindo',
+        baseUrl: 'https://komikindo.ch',
         langs: ['id'],
-        description: 'KeiKomik Indonesian manga & manhwa (MangaStream layout)',
-        preset: SitePreset.mangaStream,
+        description: 'Komikindo Indonesian manga, manhwa & manhua',
+        preset: SitePreset.generic,
+        selectors: {
+          'card': '.animepost',
+          'link': '.animposx a, a',
+          'title': '.tt h4, .tt, h4',
+          'image': '.limit img, img',
+          'chapter': '.adds .lsch a, .chapter',
+          'chapterLink': '.lchx a, #chapter_list a',
+          'pageImage': '#chimg-auh img, #readerarea img',
+          'detailPath': 'komik',
+        },
+      ),
+      CustomSourceConfig(
+        id: 'komiku',
+        name: 'Komiku',
+        baseUrl: 'https://komiku.org',
+        langs: ['id'],
+        description: 'Komiku Indonesian manga, manhwa & manhua',
+        preset: SitePreset.komiku,
       ),
       CustomSourceConfig(
         id: 'kiryuu',
         name: 'Kiryuu',
-        baseUrl: 'https://kiryuu.id',
+        baseUrl: 'https://v7.kiryuu.to',
         langs: ['id'],
-        description: 'Kiryuu.id Indonesian manga, manhwa & manhua',
+        description: 'Indonesian manga, manhwa & manhua',
+        preset: SitePreset.generic,
+        selectors: {
+          'card': "a[href*='/manga/']",
+          'link': 'a',
+          'title': 'h3, h4',
+          'image': 'img',
+          'chapter': '.chapter, .ep',
+        },
+      ),
+      CustomSourceConfig(
+        id: 'komikcast',
+        name: 'Komikcast',
+        baseUrl: 'https://komikcast.info',
+        langs: ['id'],
+        description: 'Indonesian manga, manhwa & manhua',
+        preset: SitePreset.generic,
+        selectors: {
+          'card': "a[href*='/manga/']",
+          'link': 'a',
+          'title': 'h3, h4',
+          'image': 'img',
+          'chapter': '.chapter, .ep',
+          'detailPath': 'manga',
+        },
+      ),
+      CustomSourceConfig(
+        id: 'keikomik',
+        name: 'KeiKomik',
+        baseUrl: 'https://keikomik.net',
+        langs: ['id'],
+        description: 'Indonesian manga & manhwa',
+        preset: SitePreset.generic,
+        selectors: {
+          'card': "a[href*='/komik/']",
+          'link': 'a',
+          'title': 'h3, h4',
+          'image': 'img',
+          'detailPath': 'komik',
+        },
+      ),
+      CustomSourceConfig(
+        id: 'manhuaplus',
+        name: 'ManhuaPlus',
+        baseUrl: 'https://manhuaplus.com',
+        langs: ['en'],
+        description: 'English manhua & cultivation series',
+        preset: SitePreset.madara,
+      ),
+      CustomSourceConfig(
+        id: 'mangakakalot',
+        name: 'MangaKakalot',
+        baseUrl: 'https://www.mangakakalot.gg',
+        langs: ['en'],
+        description: 'English manga & manhwa aggregator',
+        preset: SitePreset.generic,
+      ),
+      CustomSourceConfig(
+        id: 'flamecomics',
+        name: 'Flame Comics',
+        baseUrl: 'https://flamecomics.xyz',
+        langs: ['en'],
+        description: 'English action manhwa & webtoons',
         preset: SitePreset.mangaStream,
       ),
       CustomSourceConfig(
-        id: 'westmanga',
-        name: 'WestManga',
-        baseUrl: 'https://westmanga.fun',
-        langs: ['id'],
-        description: 'WestManga Indonesian manga & manhwa',
-        preset: SitePreset.mangaStream,
+        id: 'weebcentral',
+        name: 'WeebCentral',
+        baseUrl: 'https://weebcentral.com',
+        langs: ['en'],
+        description: 'English manga & manhwa library',
+        preset: SitePreset.generic,
       ),
     ];

@@ -1,0 +1,278 @@
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/material.dart';
+
+import '../models/manga.dart';
+import '../services/api_client.dart';
+import '../services/local_db.dart';
+import 'manga_detail_screen.dart';
+
+/// Dedicated screen when opening a single installed website from Sources.
+class SourceBrowseScreen extends StatefulWidget {
+  final SourceStatusInfo source;
+
+  const SourceBrowseScreen({super.key, required this.source});
+
+  @override
+  State<SourceBrowseScreen> createState() => _SourceBrowseScreenState();
+}
+
+class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  List<MangaSummary> _items = [];
+  List<String> _langs = ['id', 'en'];
+  String _typeFilter = 'All';
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _initAndLoad();
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _initAndLoad() async {
+    final saved = await LocalDb.instance.getSetting('langs', 'id,en');
+    _langs = saved
+        .split(',')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    await _load();
+  }
+
+  Future<void> _load() async {
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+    try {
+      final res = await ApiClient.instance.getMangaList(
+        source: widget.source.id,
+        query: _searchCtrl.text,
+        langs: _langs,
+        compare: false,
+      );
+      if (mounted) {
+        setState(() {
+          _items = res.items;
+          _error = res.warnings.isNotEmpty && res.items.isEmpty
+              ? res.warnings.join('\n')
+              : null;
+          _loading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.toString();
+          _loading = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final filtered = _typeFilter == 'All'
+        ? _items
+        : _items.where((m) => m.mangaType == _typeFilter).toList();
+
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.source.name)),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+            child: TextField(
+              controller: _searchCtrl,
+              textInputAction: TextInputAction.search,
+              onSubmitted: (_) => _load(),
+              decoration: InputDecoration(
+                hintText: 'Search on ${widget.source.name}...',
+                prefixIcon: const Icon(Icons.search),
+                suffixIcon: _searchCtrl.text.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.clear),
+                        onPressed: () {
+                          _searchCtrl.clear();
+                          _load();
+                        },
+                      )
+                    : null,
+                filled: true,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: BorderSide.none,
+                ),
+                contentPadding: const EdgeInsets.symmetric(vertical: 0),
+              ),
+            ),
+          ),
+          SizedBox(
+            height: 40,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              children: ['All', 'Manga', 'Manhwa', 'Manhua'].map((t) {
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    label: Text(t),
+                    selected: _typeFilter == t,
+                    onSelected: (_) => setState(() => _typeFilter = t),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: _load,
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : _error != null
+                      ? ListView(
+                          padding: const EdgeInsets.all(24),
+                          children: [
+                            Text(_error!, textAlign: TextAlign.center),
+                            const SizedBox(height: 12),
+                            Center(
+                              child: FilledButton(
+                                onPressed: _load,
+                                child: const Text('Retry'),
+                              ),
+                            ),
+                          ],
+                        )
+                      : filtered.isEmpty
+                          ? ListView(
+                              padding: const EdgeInsets.all(32),
+                              children: const [
+                                Center(child: Text('No manga found.')),
+                              ],
+                            )
+                          : GridView.builder(
+                              padding: const EdgeInsets.all(12),
+                              gridDelegate:
+                                  const SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: 2,
+                                childAspectRatio: 0.62,
+                                crossAxisSpacing: 10,
+                                mainAxisSpacing: 10,
+                              ),
+                              itemCount: filtered.length,
+                              itemBuilder: (context, idx) {
+                                final item = filtered[idx];
+                                final headers = ApiClient.instance
+                                    .imageHeadersFor(item.sourceId);
+                                return GestureDetector(
+                                  onTap: () {
+                                    Navigator.of(context).push(
+                                      MaterialPageRoute(
+                                        builder: (_) => MangaDetailScreen(
+                                          sourceId: item.sourceId,
+                                          mangaId: item.id,
+                                          initialTitle: item.title,
+                                          initialCover: item.coverUrl,
+                                          langs: _langs,
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                  child: Card(
+                                    clipBehavior: Clip.antiAlias,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                    child: Stack(
+                                      fit: StackFit.expand,
+                                      children: [
+                                        if (item.coverUrl.isNotEmpty)
+                                          CachedNetworkImage(
+                                            imageUrl: item.coverUrl,
+                                            httpHeaders: headers,
+                                            fit: BoxFit.cover,
+                                            placeholder: (_, __) => Container(
+                                                color: Colors.black26),
+                                            errorWidget: (_, __, ___) =>
+                                                const Center(
+                                                    child: Icon(
+                                                        Icons.broken_image)),
+                                          )
+                                        else
+                                          Container(color: Colors.black26),
+                                        Positioned.fill(
+                                          child: DecoratedBox(
+                                            decoration: BoxDecoration(
+                                              gradient: LinearGradient(
+                                                begin: Alignment.topCenter,
+                                                end: Alignment.bottomCenter,
+                                                colors: [
+                                                  Colors.transparent,
+                                                  Colors.black
+                                                      .withValues(alpha: 0.85),
+                                                ],
+                                                stops: const [0.55, 1.0],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        Positioned(
+                                          left: 8,
+                                          right: 8,
+                                          bottom: 8,
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                item.title,
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  color: Colors.white,
+                                                  fontWeight: FontWeight.w600,
+                                                  fontSize: 13,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                item.latestChapter ??
+                                                    (item.mangaType != 'Unknown'
+                                                        ? item.mangaType
+                                                        : 'Tap to view'),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  color: item.latestChapter !=
+                                                          null
+                                                      ? Colors.amber.shade300
+                                                      : Colors.white60,
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w500,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

@@ -9,11 +9,15 @@ import 'screens/settings_screen.dart';
 import 'screens/sources_screen.dart';
 import 'services/api_client.dart';
 import 'services/app_logger.dart';
+import 'services/local_db.dart';
 import 'services/notification_service.dart';
 
 Future<void> main() async {
   runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
+
+    // Clear previous session logs so Settings -> Logs starts fresh each launch
+    await LocalDb.instance.clearLogs();
 
     // Catch Flutter framework errors without crashing the app
     FlutterError.onError = (details) {

@@ -1,4 +1,8 @@
-# Koma
+<p align="center">
+  <img src="docs/koma-logo.png" alt="Koma Logo" width="110" />
+</p>
+
+<h1 align="center">Koma</h1>
 
 A fast, lightweight, **100% standalone Android manga reader** built with **Flutter**, featuring a unified multi-source dashboard, spoken-language filtering, cross-source chapter comparison, and bookmark update notifications.
 
@@ -12,10 +16,10 @@ Scan this QR code with your Android phone to directly download the latest `.apk`
   <img src="docs/koma-apk-qr.png" alt="Scan to download Koma Android APK" width="220" />
 </p>
 
-- **Direct APK Download:** [app-release.apk](https://github.com/Teddy-Jul/Koma/releases/latest/download/app-release.apk)
+- **Direct APK Download:** [Koma.apk](https://github.com/Teddy-Jul/Koma/releases/latest/download/Koma.apk)
 - **All Releases:** [github.com/Teddy-Jul/Koma/releases/latest](https://github.com/Teddy-Jul/Koma/releases/latest)
 
-> **Note:** To publish an APK for the QR code, build it with `flutter build apk --release` inside `mobile/` and upload `build/app/outputs/flutter-apk/app-release.apk` to a GitHub Release.
+> **Note:** To publish an APK for the QR code, build it with `flutter build apk --release` inside `mobile/` and upload `Koma.apk` to a GitHub Release.
 
 ---
 

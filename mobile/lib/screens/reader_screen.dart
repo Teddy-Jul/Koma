@@ -30,6 +30,7 @@ class ReaderScreen extends StatefulWidget {
 }
 
 class _ReaderScreenState extends State<ReaderScreen> {
+  final ScrollController _scrollCtrl = ScrollController();
   late ChapterSummary _currentChapter;
   ChapterPages? _pages;
   bool _loading = true;
@@ -44,30 +45,36 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _loadPages();
   }
 
+  @override
+  void dispose() {
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
   Future<void> _loadPages() async {
     setState(() {
       _loading = true;
       _error = null;
     });
 
+    await LocalDb.instance.saveHistory(
+      HistoryItem(
+        mangaId: widget.mangaId,
+        sourceId: widget.sourceId,
+        sourceName: widget.sourceName,
+        title: widget.mangaTitle,
+        coverUrl: widget.coverUrl,
+        chapterId: _currentChapter.id,
+        chapterNumber: _currentChapter.number,
+        readAt: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+
     try {
       final data = await ApiClient.instance.getChapterPages(
         sourceId: widget.sourceId,
         chapterId: _currentChapter.id,
         mangaId: widget.mangaId,
-      );
-
-      await LocalDb.instance.saveHistory(
-        HistoryItem(
-          mangaId: widget.mangaId,
-          sourceId: widget.sourceId,
-          sourceName: widget.sourceName,
-          title: widget.mangaTitle,
-          coverUrl: widget.coverUrl,
-          chapterId: _currentChapter.id,
-          chapterNumber: _currentChapter.number,
-          readAt: DateTime.now().millisecondsSinceEpoch,
-        ),
       );
 
       if (mounted) {
@@ -87,13 +94,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   void _goRelativeChapter(int delta) {
-    final idx =
-        widget.allChapters.indexWhere((c) => c.id == _currentChapter.id);
+    // Sort ascending by numeric chapter so delta = -1 is Prev and +1 is Next
+    final sorted = List<ChapterSummary>.from(widget.allChapters)
+      ..sort((a, b) {
+        final na = double.tryParse(a.number) ?? 0.0;
+        final nb = double.tryParse(b.number) ?? 0.0;
+        return na.compareTo(nb);
+      });
+    final idx = sorted.indexWhere((c) => c.id == _currentChapter.id);
     if (idx == -1) return;
-    // allChapters is descending (newest first), so next chapter is idx - 1
-    final targetIdx = idx - delta;
-    if (targetIdx < 0 || targetIdx >= widget.allChapters.length) return;
-    setState(() => _currentChapter = widget.allChapters[targetIdx]);
+    final targetIdx = idx + delta;
+    if (targetIdx < 0 || targetIdx >= sorted.length) return;
+    setState(() => _currentChapter = sorted[targetIdx]);
+    if (_scrollCtrl.hasClients) _scrollCtrl.jumpTo(0);
     _loadPages();
   }
 
@@ -168,9 +181,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
                         icon: const Icon(Icons.chevron_left),
                         label: const Text('Prev'),
                       ),
-                      Text(
-                        '${_pages?.pages.length ?? 0} pages',
-                        style: const TextStyle(color: Colors.white70),
+                      Expanded(
+                        child: Text(
+                          'Ch. ${_currentChapter.number} • ${_pages?.pages.length ?? 0} pages',
+                          textAlign: TextAlign.center,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                       ),
                       TextButton.icon(
                         onPressed: () => _goRelativeChapter(1),
@@ -227,25 +248,33 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final headers = ApiClient.instance.imageHeadersFor(widget.sourceId);
 
     if (_verticalMode) {
-      return ListView.builder(
-        itemCount: pages.length,
-        itemBuilder: (context, index) {
-          return CachedNetworkImage(
-            imageUrl: pages[index],
-            httpHeaders: headers,
-            fit: BoxFit.fitWidth,
-            placeholder: (_, __) => const SizedBox(
-              height: 360,
-              child: Center(child: CircularProgressIndicator()),
-            ),
-            errorWidget: (_, __, ___) => const SizedBox(
-              height: 200,
-              child: Center(
-                child: Icon(Icons.broken_image, color: Colors.white54),
+      return Scrollbar(
+        controller: _scrollCtrl,
+        thumbVisibility: true,
+        interactive: true,
+        thickness: 8,
+        radius: const Radius.circular(8),
+        child: ListView.builder(
+          controller: _scrollCtrl,
+          itemCount: pages.length,
+          itemBuilder: (context, index) {
+            return CachedNetworkImage(
+              imageUrl: pages[index],
+              httpHeaders: headers,
+              fit: BoxFit.fitWidth,
+              placeholder: (_, __) => const SizedBox(
+                height: 360,
+                child: Center(child: CircularProgressIndicator()),
               ),
-            ),
-          );
-        },
+              errorWidget: (_, __, ___) => const SizedBox(
+                height: 200,
+                child: Center(
+                  child: Icon(Icons.broken_image, color: Colors.white54),
+                ),
+              ),
+            );
+          },
+        ),
       );
     }
 

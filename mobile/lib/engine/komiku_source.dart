@@ -1,13 +1,13 @@
 import 'package:html/parser.dart' as html_parser;
-import 'package:http/http.dart' as http;
 
 import '../models/manga.dart';
 import 'compare.dart';
+import 'http_client.dart';
 import 'manga_source.dart';
 
 class KomikuSource extends MangaSource {
-  static const String _baseUrl = 'https://komiku.id';
-  static const String _apiUrl = 'https://api.komiku.id';
+  static const String _baseUrl = 'https://komiku.org';
+  static const String _apiUrl = 'https://api.komiku.org';
   static const Duration _timeout = Duration(seconds: 15);
   static const String _ua =
       'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
@@ -29,7 +29,7 @@ class KomikuSource extends MangaSource {
       };
 
   Future<String> _fetchHtml(String url) async {
-    final res = await http.get(
+    final res = await AppHttpClient.instance.client.get(
       Uri.parse(url),
       headers: {
         ...imageHeaders,
@@ -72,20 +72,28 @@ class KomikuSource extends MangaSource {
     final results = <MangaSummary>[];
     final seen = <String>{};
 
-    for (final card in doc.querySelectorAll('.bge')) {
-      final link = card.querySelector('.kan a, .bgei a, a');
+    for (final card in doc.querySelectorAll('.bge, article.ls2, .ls4')) {
+      final link = card.querySelector('.kan a, .bgei a, .ls2v a, .ls2j h3 a, a');
       final id = _extractSlug(link?.attributes['href']);
       if (id.isEmpty || !seen.add(id)) continue;
 
-      final title = card.querySelector('.kan h3, h3, h4')?.text.trim() ?? '';
+      final title =
+          card.querySelector('.kan h3, .ls2j h3 a, h3, h4')?.text.trim() ?? '';
       if (title.isEmpty) continue;
 
-      final img = card.querySelector('.bgei img, img');
+      final img = card.querySelector('.bgei img, .ls2v img, img');
       final coverUrl = _normalizeUrl(
         img?.attributes['data-src'] ?? img?.attributes['src'],
       );
-      final typeText = card.querySelector('.tpe1_inf b, .tpe1_inf')?.text ?? '';
-      final chEls = card.querySelectorAll('.new1 a, .up, .kan span');
+      final typeText =
+          card.querySelector('.tpe1_inf b, .tpe1_inf, .ls2t')?.text ?? '';
+      final genreText = card.querySelector('.ls2t')?.text.trim() ?? '';
+      final genres = genreText
+          .split(RegExp(r'[,/•]'))
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .toList();
+      final chEls = card.querySelectorAll('.new1 a, .up, .ls2l, .kan span');
       final latestCh = chEls.isNotEmpty ? chEls.last.text.trim() : null;
 
       results.add(
@@ -99,6 +107,7 @@ class KomikuSource extends MangaSource {
           chapterNumber: parseChapterNumber(latestCh),
           mangaType: _parseType(typeText),
           langs: const ['id'],
+          genres: genres,
         ),
       );
     }
@@ -108,16 +117,9 @@ class KomikuSource extends MangaSource {
 
   @override
   Future<List<MangaSummary>> getLatest(int page, List<String> langs) async {
-    final apiUrl = page <= 1 ? '$_apiUrl/manga/' : '$_apiUrl/manga/page/$page/';
-    try {
-      final html = await _fetchHtml(apiUrl);
-      final cards = _parseCards(html);
-      if (cards.isNotEmpty) return cards;
-    } catch (_) {}
-
-    final fallback =
+    final url =
         page <= 1 ? '$_baseUrl/pustaka/' : '$_baseUrl/pustaka/page/$page/';
-    final html = await _fetchHtml(fallback);
+    final html = await _fetchHtml(url);
     return _parseCards(html);
   }
 

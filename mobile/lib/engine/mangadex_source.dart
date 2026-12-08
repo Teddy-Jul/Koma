@@ -1,8 +1,8 @@
 import 'dart:convert';
-import 'package:http/http.dart' as http;
 
 import '../models/manga.dart';
 import 'compare.dart';
+import 'http_client.dart';
 import 'manga_source.dart';
 
 class MangaDexSource extends MangaSource {
@@ -74,6 +74,25 @@ class MangaDexSource extends MangaSource {
     final latestChapter =
         (lastCh != null && lastCh.isNotEmpty) ? 'Ch. $lastCh' : null;
 
+    final altTitles = <String>[];
+    for (final entry in (attrs['altTitles'] as List<dynamic>? ?? [])) {
+      if (entry is Map) {
+        for (final v in entry.values) {
+          final s = v?.toString().trim() ?? '';
+          if (s.isNotEmpty) altTitles.add(s);
+        }
+      }
+    }
+
+    final genres = (attrs['tags'] as List<dynamic>? ?? [])
+        .map((t) => _pickLocalized(
+              ((t as Map<String, dynamic>)['attributes']
+                      as Map<String, dynamic>?)?['name']
+                  as Map<String, dynamic>?,
+            ))
+        .where((g) => g.isNotEmpty)
+        .toList();
+
     return MangaSummary(
       id: manga['id'] as String? ?? '',
       sourceId: 'mangadex',
@@ -85,6 +104,8 @@ class MangaDexSource extends MangaSource {
       mangaType: _mapType(attrs['originalLanguage'] as String?),
       status: attrs['status'] as String?,
       langs: const ['en', 'id'],
+      genres: genres,
+      altTitles: altTitles,
     );
   }
 
@@ -113,7 +134,7 @@ class MangaDexSource extends MangaSource {
       'contentRating[]': ['safe', 'suggestive'],
       if (langs.isNotEmpty) 'availableTranslatedLanguage[]': langs,
     });
-    final res = await http
+    final res = await AppHttpClient.instance.client
         .get(Uri.parse('$_apiBase/manga?$qs'), headers: imageHeaders)
         .timeout(_timeout);
     if (res.statusCode != 200) {
@@ -141,7 +162,7 @@ class MangaDexSource extends MangaSource {
       'contentRating[]': ['safe', 'suggestive'],
       if (langs.isNotEmpty) 'availableTranslatedLanguage[]': langs,
     });
-    final res = await http
+    final res = await AppHttpClient.instance.client
         .get(Uri.parse('$_apiBase/manga?$qs'), headers: imageHeaders)
         .timeout(_timeout);
     if (res.statusCode != 200) {
@@ -167,10 +188,10 @@ class MangaDexSource extends MangaSource {
     });
 
     final results = await Future.wait([
-      http
+      AppHttpClient.instance.client
           .get(Uri.parse('$_apiBase/manga/$mangaId?$mangaQs'), headers: imageHeaders)
           .timeout(_timeout),
-      http
+      AppHttpClient.instance.client
           .get(Uri.parse('$_apiBase/manga/$mangaId/feed?$feedQs'), headers: imageHeaders)
           .timeout(_timeout),
     ]);
@@ -248,10 +269,10 @@ class MangaDexSource extends MangaSource {
   @override
   Future<ChapterPages> getChapterPages(String chapterId, {String? mangaId}) async {
     final results = await Future.wait([
-      http
+      AppHttpClient.instance.client
           .get(Uri.parse('$_apiBase/at-home/server/$chapterId'), headers: imageHeaders)
           .timeout(_timeout),
-      http
+      AppHttpClient.instance.client
           .get(Uri.parse('$_apiBase/chapter/$chapterId'), headers: imageHeaders)
           .timeout(_timeout),
     ]);

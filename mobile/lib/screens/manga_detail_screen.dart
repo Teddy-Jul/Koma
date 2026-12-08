@@ -32,6 +32,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
   late String _activeSourceId;
   late String _activeMangaId;
   MangaDetail? _detail;
+  HistoryItem? _history;
   bool _loading = true;
   bool _bookmarked = false;
   String? _error;
@@ -59,10 +60,15 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
         _activeSourceId,
         _activeMangaId,
       );
+      final hist = await LocalDb.instance.getHistoryForManga(
+        _activeSourceId,
+        _activeMangaId,
+      );
       if (mounted) {
         setState(() {
           _detail = detail;
           _bookmarked = isBm;
+          _history = hist;
           _loading = false;
         });
       }
@@ -109,10 +115,27 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
     }
   }
 
-  void _openChapter(ChapterSummary ch) {
+  ChapterSummary _earliestChapter(List<ChapterSummary> chapters) {
+    return chapters.reduce((a, b) {
+      final na = double.tryParse(a.number) ?? double.infinity;
+      final nb = double.tryParse(b.number) ?? double.infinity;
+      return na <= nb ? a : b;
+    });
+  }
+
+  ChapterSummary _targetReadChapter(List<ChapterSummary> chapters) {
+    if (_history != null) {
+      for (final ch in chapters) {
+        if (ch.id == _history!.chapterId) return ch;
+      }
+    }
+    return _earliestChapter(chapters);
+  }
+
+  Future<void> _openChapter(ChapterSummary ch) async {
     final d = _detail;
     if (d == null) return;
-    Navigator.of(context).push(
+    await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => ReaderScreen(
           sourceId: d.sourceId,
@@ -125,6 +148,8 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
         ),
       ),
     );
+    final hist = await LocalDb.instance.getHistoryForManga(d.sourceId, d.id);
+    if (mounted) setState(() => _history = hist);
   }
 
   @override
@@ -210,9 +235,14 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
                   const SizedBox(height: 10),
                   if (d.chapters.isNotEmpty)
                     FilledButton.icon(
-                      onPressed: () => _openChapter(d.chapters.last),
+                      onPressed: () =>
+                          _openChapter(_targetReadChapter(d.chapters)),
                       icon: const Icon(Icons.play_arrow),
-                      label: const Text('Start Reading'),
+                      label: Text(
+                        _history != null
+                            ? 'Continue Ch. ${_history!.chapterNumber}'
+                            : 'Start Reading',
+                      ),
                     ),
                 ],
               ),

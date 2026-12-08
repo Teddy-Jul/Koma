@@ -12,3 +12,5 @@ mobile/android/local.properties
 *.iml
 .DS_Store
 .AI
+CHANGES.md
+logs/

@@ -35,6 +35,8 @@ class MangaSummary {
   final String mangaType;
   final String? status;
   final List<String> langs;
+  final List<String> genres;
+  final List<String> altTitles;
   final List<SourceMatch> alternatives;
 
   const MangaSummary({
@@ -48,6 +50,8 @@ class MangaSummary {
     required this.mangaType,
     this.status,
     required this.langs,
+    this.genres = const [],
+    this.altTitles = const [],
     this.alternatives = const [],
   });
 

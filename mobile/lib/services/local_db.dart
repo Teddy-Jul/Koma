@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
@@ -7,6 +8,7 @@ class LocalDb {
   LocalDb._();
   static final LocalDb instance = LocalDb._();
 
+  final ValueNotifier<int> libraryRevision = ValueNotifier<int>(0);
   Database? _db;
   bool _dbUnavailable = false;
   final Map<String, String> _fallbackSettings = {};
@@ -19,70 +21,73 @@ class LocalDb {
       final dbPath = await getDatabasesPath();
       _db = await openDatabase(
         p.join(dbPath, 'komik_reader.db'),
-        version: 1,
-        onCreate: (db, version) async {
-        await db.execute('''
-          CREATE TABLE bookmarks (
-            manga_id TEXT NOT NULL,
-            source_id TEXT NOT NULL,
-            source_name TEXT NOT NULL,
-            title TEXT NOT NULL,
-            cover_url TEXT,
-            last_known_chapter TEXT,
-            last_chapter_number REAL NOT NULL DEFAULT 0,
-            updated_at INTEGER NOT NULL,
-            PRIMARY KEY (source_id, manga_id)
-          )
-        ''');
-
-        await db.execute('''
-          CREATE TABLE history (
-            manga_id TEXT NOT NULL,
-            source_id TEXT NOT NULL,
-            source_name TEXT NOT NULL,
-            title TEXT NOT NULL,
-            cover_url TEXT,
-            chapter_id TEXT NOT NULL,
-            chapter_number TEXT NOT NULL,
-            read_at INTEGER NOT NULL,
-            PRIMARY KEY (source_id, manga_id)
-          )
-        ''');
-
-        await db.execute('''
-          CREATE TABLE settings (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-          )
-        ''');
-
-        await db.execute('''
-          CREATE TABLE logs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            level TEXT NOT NULL,
-            tag TEXT NOT NULL,
-            message TEXT NOT NULL,
-            created_at INTEGER NOT NULL
-          )
-        ''');
-
-        await db.execute('''
-          CREATE TABLE custom_sources (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            base_url TEXT NOT NULL,
-            langs TEXT NOT NULL,
-            description TEXT NOT NULL,
-            preset TEXT NOT NULL
-          )
-        ''');
-        },
+        version: 2,
+        onCreate: (db, version) async => _ensureTables(db),
+        onUpgrade: (db, oldVersion, newVersion) async => _ensureTables(db),
       );
       return _db!;
     } catch (_) {
       _dbUnavailable = true;
       return null;
     }
+  }
+
+  Future<void> _ensureTables(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS bookmarks (
+        manga_id TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        source_name TEXT NOT NULL,
+        title TEXT NOT NULL,
+        cover_url TEXT,
+        last_known_chapter TEXT,
+        last_chapter_number REAL NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (source_id, manga_id)
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS history (
+        manga_id TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        source_name TEXT NOT NULL,
+        title TEXT NOT NULL,
+        cover_url TEXT,
+        chapter_id TEXT NOT NULL,
+        chapter_number TEXT NOT NULL,
+        read_at INTEGER NOT NULL,
+        PRIMARY KEY (source_id, manga_id)
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        level TEXT NOT NULL,
+        tag TEXT NOT NULL,
+        message TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS custom_sources (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        base_url TEXT NOT NULL,
+        langs TEXT NOT NULL,
+        description TEXT NOT NULL,
+        preset TEXT NOT NULL
+      )
+    ''');
   }
 
   // --- Bookmarks ---
@@ -113,6 +118,7 @@ class LocalDb {
       item.toMap(),
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+    libraryRevision.value++;
   }
 
   Future<void> removeBookmark(String sourceId, String mangaId) async {
@@ -123,6 +129,7 @@ class LocalDb {
       where: 'source_id = ? AND manga_id = ?',
       whereArgs: [sourceId, mangaId],
     );
+    libraryRevision.value++;
   }
 
   // --- Reading History ---
@@ -133,6 +140,19 @@ class LocalDb {
     return rows.map(HistoryItem.fromMap).toList();
   }
 
+  Future<HistoryItem?> getHistoryForManga(String sourceId, String mangaId) async {
+    final database = await db;
+    if (database == null) return null;
+    final rows = await database.query(
+      'history',
+      where: 'source_id = ? AND manga_id = ?',
+      whereArgs: [sourceId, mangaId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return HistoryItem.fromMap(rows.first);
+  }
+
   Future<void> saveHistory(HistoryItem item) async {
     final database = await db;
     if (database == null) return;
@@ -141,6 +161,25 @@ class LocalDb {
       item.toMap(),
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+    libraryRevision.value++;
+  }
+
+  Future<void> removeHistory(String sourceId, String mangaId) async {
+    final database = await db;
+    if (database == null) return;
+    await database.delete(
+      'history',
+      where: 'source_id = ? AND manga_id = ?',
+      whereArgs: [sourceId, mangaId],
+    );
+    libraryRevision.value++;
+  }
+
+  Future<void> clearHistory() async {
+    final database = await db;
+    if (database == null) return;
+    await database.delete('history');
+    libraryRevision.value++;
   }
 
   // --- Settings ---

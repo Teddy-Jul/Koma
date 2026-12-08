@@ -1,6 +1,10 @@
+import 'dart:convert';
+
 import '../models/manga.dart';
+import '../services/app_logger.dart';
 import '../services/local_db.dart';
 import 'custom_source.dart';
+import 'http_client.dart';
 import 'komiku_source.dart';
 import 'mangadex_source.dart';
 import 'security.dart';
@@ -22,25 +26,37 @@ class SourceRegistry {
   SourceRegistry._();
   static final SourceRegistry instance = SourceRegistry._();
 
+  static const String officialRepoUrl =
+      'https://raw.githubusercontent.com/Teddy-Jul/Koma/main/extensions.json';
+
   final CircuitBreaker breaker = CircuitBreaker();
-  final List<MangaSource> _builtin = [
-    MangaDexSource(),
-    KomikuSource(),
-  ];
   final Map<String, MangaSource> _byId = {};
-  final List<CustomSourceConfig> _customConfigs = [];
+  final List<CustomSourceConfig> _installedConfigs = [];
+  List<CustomSourceConfig> _remoteCatalog = [];
   bool _initialized = false;
+
+  MangaSource _instantiate(CustomSourceConfig cfg) {
+    if (cfg.id == 'mangadex') return MangaDexSource();
+    if (cfg.id == 'komiku') return KomikuSource();
+    return CustomSiteSource(cfg);
+  }
 
   Future<void> init() async {
     if (_initialized) return;
-    for (final src in _builtin) {
-      _byId[src.info.id] = src;
-    }
+    final catalogById = {for (final c in builtinCatalog()) c.id: c};
     final saved = await LocalDb.instance.getCustomSources();
     for (final map in saved) {
-      final cfg = CustomSourceConfig.fromMap(map);
-      _customConfigs.add(cfg);
-      _byId[cfg.id] = CustomSiteSource(cfg);
+      var cfg = CustomSourceConfig.fromMap(map);
+      // Auto-migrate known catalog entries when URLs or selectors are updated
+      final latestCatalog = catalogById[cfg.id];
+      if (latestCatalog != null &&
+          (latestCatalog.baseUrl != cfg.baseUrl ||
+              latestCatalog.toMap()['preset'] != cfg.toMap()['preset'])) {
+        cfg = latestCatalog;
+        await LocalDb.instance.saveCustomSource(cfg.toMap());
+      }
+      _installedConfigs.add(cfg);
+      _byId[cfg.id] = _instantiate(cfg);
     }
     _initialized = true;
   }
@@ -49,21 +65,7 @@ class SourceRegistry {
 
   List<SourceStatusInfo> listInfos() {
     final result = <SourceStatusInfo>[];
-    for (final src in _builtin) {
-      final i = src.info;
-      result.add(
-        SourceStatusInfo(
-          id: i.id,
-          name: i.name,
-          baseUrl: i.baseUrl,
-          langs: i.langs,
-          description: i.description,
-          enabled: i.enabled,
-          pausedReason: breaker.isTripped(i.id),
-        ),
-      );
-    }
-    for (final cfg in _customConfigs) {
+    for (final cfg in _installedConfigs) {
       final src = _byId[cfg.id];
       if (src != null) {
         final i = src.info;
@@ -93,22 +95,71 @@ class SourceRegistry {
     }).toList();
   }
 
-  List<CustomSourceConfig> getCatalog() => builtinCatalog();
+  List<CustomSourceConfig> getCatalog() {
+    final merged = <String, CustomSourceConfig>{
+      for (final c in builtinCatalog()) c.id: c,
+      for (final c in _remoteCatalog) c.id: c,
+    };
+    return merged.values.toList();
+  }
+
+  Future<void> refreshRemoteCatalog() async {
+    final savedRepos = await LocalDb.instance.getSetting('extension_repos', '');
+    final repoUrls = <String>[
+      officialRepoUrl,
+      ...savedRepos
+          .split(',')
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty),
+    ];
+
+    final loaded = <CustomSourceConfig>[];
+    for (final repoUrl in repoUrls) {
+      try {
+        final uri = SecurityGuard.validateExternalUrl(repoUrl);
+        final res = await AppHttpClient.instance.client
+            .get(uri)
+            .timeout(const Duration(seconds: 10));
+        if (res.statusCode != 200) continue;
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        final list = data['extensions'] as List<dynamic>? ?? [];
+        for (final item in list) {
+          if (item is Map<String, dynamic>) {
+            loaded.add(CustomSourceConfig.fromJson(item));
+          }
+        }
+      } catch (e) {
+        AppLogger.instance.warn('REPO', 'Failed to fetch repo $repoUrl: $e');
+      }
+    }
+
+    if (loaded.isNotEmpty) {
+      _remoteCatalog = loaded;
+      // Update any already-installed sources if the remote repo has newer URLs/selectors
+      for (final cfg in loaded) {
+        if (_byId.containsKey(cfg.id)) {
+          _byId[cfg.id] = _instantiate(cfg);
+          _installedConfigs.removeWhere((c) => c.id == cfg.id);
+          _installedConfigs.add(cfg);
+          await LocalDb.instance.saveCustomSource(cfg.toMap());
+        }
+      }
+    }
+  }
 
   bool isInstalled(String id) => _byId.containsKey(id);
 
   Future<void> installCustom(CustomSourceConfig cfg) async {
-    _byId[cfg.id] = CustomSiteSource(cfg);
-    _customConfigs.removeWhere((c) => c.id == cfg.id);
-    _customConfigs.add(cfg);
+    _byId[cfg.id] = _instantiate(cfg);
+    _installedConfigs.removeWhere((c) => c.id == cfg.id);
+    _installedConfigs.add(cfg);
     await LocalDb.instance.saveCustomSource(cfg.toMap());
   }
 
   Future<bool> removeCustom(String id) async {
-    if (_builtin.any((s) => s.info.id == id)) return false;
-    _byId.remove(id);
-    _customConfigs.removeWhere((c) => c.id == id);
+    final existed = _byId.remove(id) != null;
+    _installedConfigs.removeWhere((c) => c.id == id);
     await LocalDb.instance.deleteCustomSource(id);
-    return true;
+    return existed;
   }
 }

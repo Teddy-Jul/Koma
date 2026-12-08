@@ -40,25 +40,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: ListView(
         padding: const EdgeInsets.all(14),
         children: [
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.phone_android, color: Colors.tealAccent),
-              title: const Text('Standalone Mobile Engine'),
-              subtitle: const Text(
-                'Running 100% on-device (no PC or external server required).',
-              ),
-              trailing: Chip(
-                label: const Text('Active', style: TextStyle(fontSize: 11)),
-                backgroundColor: Colors.teal.withValues(alpha: 0.25),
-              ),
-            ),
-          ),
-          const Divider(height: 28),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               const Text(
-                'App Logs (Crash-Proof Diagnostics)',
+                'App Logs',
                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
               ),
               Row(

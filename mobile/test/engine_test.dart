@@ -37,6 +37,37 @@ void main() {
     expect(merged.first.alternatives.length, 2);
   });
 
+  test('mergeAndCompare deduplicates using altTitles (e.g. Magic Emperor)', () {
+    const mangadex = MangaSummary(
+      id: 'md-magic',
+      sourceId: 'mangadex',
+      sourceName: 'MangaDex',
+      title: 'The Servant Is the Demon King?!',
+      coverUrl: '',
+      chapterNumber: 0.0,
+      mangaType: 'Manhua',
+      langs: ['en'],
+      altTitles: ['Magic Emperor', 'Demonic Emperor'],
+    );
+    const manhuaplus = MangaSummary(
+      id: 'mp-magic',
+      sourceId: 'manhuaplus',
+      sourceName: 'ManhuaPlus',
+      title: 'Magic Emperor',
+      coverUrl: '',
+      latestChapter: 'Chapter 945',
+      chapterNumber: 945.0,
+      mangaType: 'Manhua',
+      langs: ['en'],
+    );
+
+    final merged = mergeAndCompare([mangadex, manhuaplus]);
+    expect(merged.length, 1);
+    expect(merged.first.sourceId, 'manhuaplus');
+    expect(merged.first.chapterNumber, 945.0);
+    expect(merged.first.alternatives.length, 2);
+  });
+
   test('SecurityGuard blocks SSRF URLs and fake PNG payloads', () {
     expect(
       () => SecurityGuard.validateExternalUrl('http://127.0.0.1:8080/admin'),
@@ -73,5 +104,35 @@ void main() {
     expect(cb.isTripped('komiku'), isNotNull);
     cb.recordSuccess('komiku');
     expect(cb.isTripped('komiku'), isNull);
+  });
+
+  test('collectDistinctGenres merges singular/plural variants like Romance/Romances', () {
+    const a = MangaSummary(
+      id: '1',
+      sourceId: 's1',
+      sourceName: 'S1',
+      title: 'A',
+      coverUrl: '',
+      chapterNumber: 1,
+      mangaType: 'Manga',
+      langs: ['en'],
+      genres: ['Romances', 'Action'],
+    );
+    const b = MangaSummary(
+      id: '2',
+      sourceId: 's2',
+      sourceName: 'S2',
+      title: 'B',
+      coverUrl: '',
+      chapterNumber: 1,
+      mangaType: 'Manga',
+      langs: ['en'],
+      genres: ['Romance', 'Actions', 'Fantasy'],
+    );
+    final distinct = collectDistinctGenres([a, b]);
+    expect(distinct.length, 3);
+    expect(distinct['romance'], 'Romance');
+    expect(distinct['action'], 'Action');
+    expect(distinct['fantasy'], 'Fantasy');
   });
 }
