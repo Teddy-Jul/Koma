@@ -9,7 +9,7 @@ A fast, lightweight, **100% standalone Android manga reader** built with **Flutt
 Scan this QR code with your Android phone to directly download the latest `.apk`:
 
 <p align="center">
-  <img src="docs/download-qr.png" alt="Scan to download Koma Android APK" width="220" />
+  <img src="docs/download-qr.png?v=2" alt="Scan to download Koma Android APK" width="220" />
 </p>
 
 - **Direct APK Download:** [app-release.apk](https://github.com/Teddy-Jul/Koma/releases/latest/download/app-release.apk)
