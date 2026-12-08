@@ -224,14 +224,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
       );
     }
 
+    final headers = ApiClient.instance.imageHeadersFor(widget.sourceId);
+
     if (_verticalMode) {
       return ListView.builder(
         itemCount: pages.length,
         itemBuilder: (context, index) {
-          final url =
-              ApiClient.instance.proxyImageUrl(pages[index], widget.sourceId);
           return CachedNetworkImage(
-            imageUrl: url,
+            imageUrl: pages[index],
+            httpHeaders: headers,
             fit: BoxFit.fitWidth,
             placeholder: (_, __) => const SizedBox(
               height: 360,
@@ -251,12 +252,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
     return PageView.builder(
       itemCount: pages.length,
       itemBuilder: (context, index) {
-        final url =
-            ApiClient.instance.proxyImageUrl(pages[index], widget.sourceId);
         return InteractiveViewer(
           child: Center(
             child: CachedNetworkImage(
-              imageUrl: url,
+              imageUrl: pages[index],
+              httpHeaders: headers,
               fit: BoxFit.contain,
               placeholder: (_, __) => const CircularProgressIndicator(),
               errorWidget: (_, __, ___) =>

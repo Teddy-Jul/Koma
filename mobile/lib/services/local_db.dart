@@ -65,6 +65,17 @@ class LocalDb {
             created_at INTEGER NOT NULL
           )
         ''');
+
+        await db.execute('''
+          CREATE TABLE custom_sources (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            base_url TEXT NOT NULL,
+            langs TEXT NOT NULL,
+            description TEXT NOT NULL,
+            preset TEXT NOT NULL
+          )
+        ''');
         },
       );
       return _db!;
@@ -206,5 +217,32 @@ class LocalDb {
       return;
     }
     await database.delete('logs');
+  }
+
+  // --- Custom Sources ---
+  Future<List<Map<String, dynamic>>> getCustomSources() async {
+    final database = await db;
+    if (database == null) return [];
+    return database.query('custom_sources');
+  }
+
+  Future<void> saveCustomSource(Map<String, dynamic> map) async {
+    final database = await db;
+    if (database == null) return;
+    await database.insert(
+      'custom_sources',
+      map,
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> deleteCustomSource(String id) async {
+    final database = await db;
+    if (database == null) return;
+    await database.delete(
+      'custom_sources',
+      where: 'id = ?',
+      whereArgs: [id],
+    );
   }
 }

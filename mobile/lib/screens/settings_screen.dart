@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../services/api_client.dart';
 import '../services/app_logger.dart';
 import '../services/local_db.dart';
 
@@ -13,14 +12,12 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  final TextEditingController _urlCtrl = TextEditingController();
   List<Map<String, dynamic>> _logs = [];
   String _levelFilter = 'ALL';
 
   @override
   void initState() {
     super.initState();
-    _urlCtrl.text = ApiClient.instance.baseUrl;
     _loadLogs();
     AppLogger.instance.revision.addListener(_loadLogs);
   }
@@ -28,7 +25,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void dispose() {
     AppLogger.instance.revision.removeListener(_loadLogs);
-    _urlCtrl.dispose();
     super.dispose();
   }
 
@@ -44,41 +40,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: ListView(
         padding: const EdgeInsets.all(14),
         children: [
-          const Text(
-            'Rust Backend Server URL',
-            style: TextStyle(fontWeight: FontWeight.bold),
-          ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _urlCtrl,
-                  decoration: const InputDecoration(
-                    hintText: 'http://10.0.2.2:3001',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.phone_android, color: Colors.tealAccent),
+              title: const Text('Standalone Mobile Engine'),
+              subtitle: const Text(
+                'Running 100% on-device (no PC or external server required).',
               ),
-              const SizedBox(width: 8),
-              FilledButton(
-                onPressed: () async {
-                  await ApiClient.instance.setBaseUrl(_urlCtrl.text);
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Backend URL saved')),
-                    );
-                  }
-                },
-                child: const Text('Save'),
+              trailing: Chip(
+                label: const Text('Active', style: TextStyle(fontSize: 11)),
+                backgroundColor: Colors.teal.withValues(alpha: 0.25),
               ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          const Text(
-            'Use http://10.0.2.2:3001 on Android Emulator, or your PC LAN IP (e.g. http://192.168.1.10:3001) on a physical phone.',
-            style: TextStyle(fontSize: 12, color: Colors.grey),
+            ),
           ),
           const Divider(height: 28),
           Row(

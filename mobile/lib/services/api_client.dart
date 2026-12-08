@@ -1,9 +1,8 @@
-import 'dart:convert';
-import 'package:http/http.dart' as http;
-
+import '../engine/compare.dart';
+import '../engine/custom_source.dart';
+import '../engine/manga_source.dart';
 import '../models/manga.dart';
 import 'app_logger.dart';
-import 'local_db.dart';
 
 class CatalogSourceItem {
   final String id;
@@ -21,19 +20,6 @@ class CatalogSourceItem {
     required this.description,
     required this.installed,
   });
-
-  factory CatalogSourceItem.fromJson(Map<String, dynamic> json) {
-    return CatalogSourceItem(
-      id: json['id'] as String? ?? '',
-      name: json['name'] as String? ?? '',
-      baseUrl: json['base_url'] as String? ?? '',
-      langs: (json['langs'] as List<dynamic>? ?? [])
-          .map((e) => e.toString())
-          .toList(),
-      description: json['description'] as String? ?? '',
-      installed: json['installed'] as bool? ?? false,
-    );
-  }
 }
 
 class MangaListResult {
@@ -43,79 +29,62 @@ class MangaListResult {
   const MangaListResult({required this.items, required this.warnings});
 }
 
+class _CacheEntry<T> {
+  final T value;
+  final DateTime expiresAt;
+
+  _CacheEntry(this.value, Duration ttl) : expiresAt = DateTime.now().add(ttl);
+  bool get isValid => DateTime.now().isBefore(expiresAt);
+}
+
+/// Standalone on-device client powered by SourceRegistry (no PC/server needed).
 class ApiClient {
   ApiClient._();
   static final ApiClient instance = ApiClient._();
 
-  static const Duration _timeout = Duration(seconds: 15);
-  String _baseUrl = 'http://10.0.2.2:3001';
-
-  String get baseUrl => _baseUrl;
+  final Map<String, _CacheEntry<List<MangaSummary>>> _listCache = {};
+  final Map<String, _CacheEntry<MangaDetail>> _detailCache = {};
+  final Map<String, _CacheEntry<ChapterPages>> _pagesCache = {};
 
   Future<void> init() async {
-    _baseUrl = await LocalDb.instance.getSetting('backend_url', _baseUrl);
-    AppLogger.instance.info('API', 'Initialized backend URL: $_baseUrl');
+    await SourceRegistry.instance.init();
+    AppLogger.instance.info('ENGINE', 'Standalone mobile engine initialized');
   }
 
-  Future<void> setBaseUrl(String url) async {
-    final cleaned = url.trim().replaceAll(RegExp(r'/+$'), '');
-    _baseUrl = cleaned;
-    await LocalDb.instance.setSetting('backend_url', cleaned);
-    AppLogger.instance.info('API', 'Updated backend URL: $cleaned');
-  }
-
-  String proxyImageUrl(String rawUrl, String sourceId) {
-    if (rawUrl.isEmpty) return '';
-    return '$_baseUrl/api/proxy/image?url=${Uri.encodeComponent(rawUrl)}&source=${Uri.encodeComponent(sourceId)}';
+  Map<String, String> imageHeadersFor(String sourceId) {
+    return SourceRegistry.instance.get(sourceId)?.imageHeaders ??
+        const {'User-Agent': 'KomaReader/1.0'};
   }
 
   Future<List<SourceStatusInfo>> getSources() async {
-    try {
-      final res = await http
-          .get(Uri.parse('$_baseUrl/api/sources'))
-          .timeout(_timeout);
-      if (res.statusCode != 200) {
-        throw Exception('HTTP ${res.statusCode}');
-      }
-      final data = jsonDecode(res.body) as Map<String, dynamic>;
-      return (data['sources'] as List<dynamic>? ?? [])
-          .map((e) => SourceStatusInfo.fromJson(e as Map<String, dynamic>))
-          .toList();
-    } catch (e) {
-      AppLogger.instance.error('API', 'Failed to load sources', e);
-      rethrow;
-    }
+    await SourceRegistry.instance.init();
+    return SourceRegistry.instance.listInfos();
   }
 
   Future<List<CatalogSourceItem>> getCatalog() async {
-    try {
-      final res = await http
-          .get(Uri.parse('$_baseUrl/api/sources/catalog'))
-          .timeout(_timeout);
-      if (res.statusCode != 200) throw Exception('HTTP ${res.statusCode}');
-      final data = jsonDecode(res.body) as Map<String, dynamic>;
-      return (data['catalog'] as List<dynamic>? ?? [])
-          .map((e) => CatalogSourceItem.fromJson(e as Map<String, dynamic>))
-          .toList();
-    } catch (e) {
-      AppLogger.instance.error('API', 'Failed to load source catalog', e);
-      rethrow;
-    }
+    await SourceRegistry.instance.init();
+    return SourceRegistry.instance
+        .getCatalog()
+        .map(
+          (cfg) => CatalogSourceItem(
+            id: cfg.id,
+            name: cfg.name,
+            baseUrl: cfg.baseUrl,
+            langs: cfg.langs,
+            description: cfg.description,
+            installed: SourceRegistry.instance.isInstalled(cfg.id),
+          ),
+        )
+        .toList();
   }
 
   Future<void> installCatalogSource(String id) async {
-    final res = await http
-        .post(
-          Uri.parse('$_baseUrl/api/sources/install'),
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({'id': id}),
-        )
-        .timeout(_timeout);
-    if (res.statusCode != 200) {
-      AppLogger.instance.error('API', 'Install source $id failed: ${res.body}');
-      throw Exception('Install failed (${res.statusCode})');
-    }
-    AppLogger.instance.info('SOURCES', 'Installed source: $id');
+    final cfg = SourceRegistry.instance.getCatalog().firstWhere(
+          (c) => c.id == id,
+          orElse: () => throw Exception('Catalog source not found: $id'),
+        );
+    await SourceRegistry.instance.installCustom(cfg);
+    AppLogger.instance.info('SOURCES', 'Installed source: ${cfg.name}');
   }
 
   Future<void> addCustomUrl({
@@ -123,30 +92,22 @@ class ApiClient {
     String? name,
     List<String>? langs,
   }) async {
-    final res = await http
-        .post(
-          Uri.parse('$_baseUrl/api/sources/custom'),
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({
-            'url': url,
-            if (name != null && name.isNotEmpty) 'name': name,
-            if (langs != null && langs.isNotEmpty) 'langs': langs,
-          }),
-        )
-        .timeout(_timeout);
-    if (res.statusCode != 200) {
-      AppLogger.instance.error('API', 'Add custom URL failed: ${res.body}');
-      throw Exception(res.body.isNotEmpty ? res.body : 'HTTP ${res.statusCode}');
-    }
-    AppLogger.instance.info('SOURCES', 'Added custom site: $url');
+    final cfg = await buildCustomConfigFromUrl(
+      rawUrl: url,
+      name: name,
+      langs: langs ?? const ['id', 'en'],
+    );
+    await SourceRegistry.instance.installCustom(cfg);
+    AppLogger.instance.info(
+      'SOURCES',
+      'Added custom site: ${cfg.name} (${cfg.preset.name})',
+    );
   }
 
   Future<void> removeSource(String id) async {
-    final res = await http
-        .delete(Uri.parse('$_baseUrl/api/sources/${Uri.encodeComponent(id)}'))
-        .timeout(_timeout);
-    if (res.statusCode != 204 && res.statusCode != 200) {
-      throw Exception('Remove failed (${res.statusCode})');
+    final removed = await SourceRegistry.instance.removeCustom(id);
+    if (!removed) {
+      throw Exception('Built-in sources cannot be removed');
     }
     AppLogger.instance.info('SOURCES', 'Removed source: $id');
   }
@@ -158,35 +119,78 @@ class ApiClient {
     List<String> langs = const ['id', 'en'],
     bool compare = true,
   }) async {
-    final uri = Uri.parse('$_baseUrl/api/manga').replace(queryParameters: {
-      'source': source,
-      if (query.trim().isNotEmpty) 'q': query.trim(),
-      'page': page.toString(),
-      if (langs.isNotEmpty) 'langs': langs.join(','),
-      'compare': compare.toString(),
-    });
+    await SourceRegistry.instance.init();
+    final registry = SourceRegistry.instance;
+    final trimmed = query.trim();
 
-    try {
-      final res = await http.get(uri).timeout(_timeout);
-      if (res.statusCode != 200) {
-        throw Exception('HTTP ${res.statusCode}');
+    if (source != 'all') {
+      final src = registry.get(source);
+      if (src == null) throw Exception('Unknown source: $source');
+
+      final paused = registry.breaker.isTripped(source);
+      if (paused != null) {
+        return MangaListResult(
+          items: const [],
+          warnings: ['$source: Paused for safety ($paused)'],
+        );
       }
-      final data = jsonDecode(res.body) as Map<String, dynamic>;
-      final items = (data['items'] as List<dynamic>? ?? [])
-          .map((e) => MangaSummary.fromJson(e as Map<String, dynamic>))
-          .toList();
-      final warnings = (data['errors'] as List<dynamic>? ?? []).map((e) {
-        final m = e as Map<String, dynamic>;
-        final msg = '${m['source_id']}: ${m['message']}';
-        AppLogger.instance.warn('SCRAPER', msg);
-        return msg;
-      }).toList();
 
-      return MangaListResult(items: items, warnings: warnings);
-    } catch (e) {
-      AppLogger.instance.error('API', 'getMangaList failed ($source)', e);
-      rethrow;
+      final key = 'list:$source:$trimmed:$page:${langs.join(',')}';
+      final cached = _listCache[key];
+      if (cached != null && cached.isValid) {
+        return MangaListResult(items: cached.value, warnings: const []);
+      }
+
+      try {
+        final items = trimmed.isEmpty
+            ? await src.getLatest(page, langs)
+            : await src.search(trimmed, page, langs);
+        registry.breaker.recordSuccess(source);
+        _listCache[key] = _CacheEntry(items, const Duration(minutes: 5));
+        return MangaListResult(items: items, warnings: const []);
+      } catch (e) {
+        registry.breaker.recordFailure(source, e.toString());
+        AppLogger.instance.warn('SCRAPER', '$source failed: $e');
+        return MangaListResult(items: const [], warnings: ['$source: $e']);
+      }
     }
+
+    // Combined mode across all enabled sources matching the user's languages
+    final sources = registry.enabledForLangs(langs);
+    final allItems = <MangaSummary>[];
+    final warnings = <String>[];
+
+    await Future.wait(
+      sources.map((src) async {
+        final id = src.info.id;
+        final paused = registry.breaker.isTripped(id);
+        if (paused != null) {
+          warnings.add('$id: Paused ($paused)');
+          return;
+        }
+        final key = 'list:$id:$trimmed:$page:${langs.join(',')}';
+        final cached = _listCache[key];
+        if (cached != null && cached.isValid) {
+          allItems.addAll(cached.value);
+          return;
+        }
+        try {
+          final items = trimmed.isEmpty
+              ? await src.getLatest(page, langs)
+              : await src.search(trimmed, page, langs);
+          registry.breaker.recordSuccess(id);
+          _listCache[key] = _CacheEntry(items, const Duration(minutes: 5));
+          allItems.addAll(items);
+        } catch (e) {
+          registry.breaker.recordFailure(id, e.toString());
+          AppLogger.instance.warn('SCRAPER', '$id failed: $e');
+          warnings.add('$id: $e');
+        }
+      }),
+    );
+
+    final finalItems = compare ? mergeAndCompare(allItems) : allItems;
+    return MangaListResult(items: finalItems, warnings: warnings);
   }
 
   Future<MangaDetail> getMangaDetail({
@@ -194,21 +198,28 @@ class ApiClient {
     required String mangaId,
     List<String> langs = const ['id', 'en'],
   }) async {
-    final uri = Uri.parse(
-      '$_baseUrl/api/manga/${Uri.encodeComponent(sourceId)}/${Uri.encodeComponent(mangaId)}',
-    ).replace(queryParameters: {
-      if (langs.isNotEmpty) 'langs': langs.join(','),
-    });
+    await SourceRegistry.instance.init();
+    final registry = SourceRegistry.instance;
+    final src = registry.get(sourceId);
+    if (src == null) throw Exception('Unknown source: $sourceId');
+
+    final paused = registry.breaker.isTripped(sourceId);
+    if (paused != null) {
+      throw Exception('Source paused for safety: $paused');
+    }
+
+    final key = 'detail:$sourceId:$mangaId:${langs.join(',')}';
+    final cached = _detailCache[key];
+    if (cached != null && cached.isValid) return cached.value;
 
     try {
-      final res = await http.get(uri).timeout(_timeout);
-      if (res.statusCode != 200) {
-        throw Exception('HTTP ${res.statusCode}: ${res.body}');
-      }
-      final data = jsonDecode(res.body) as Map<String, dynamic>;
-      return MangaDetail.fromJson(data['manga'] as Map<String, dynamic>);
+      final detail = await src.getMangaDetails(mangaId, langs);
+      registry.breaker.recordSuccess(sourceId);
+      _detailCache[key] = _CacheEntry(detail, const Duration(minutes: 10));
+      return detail;
     } catch (e) {
-      AppLogger.instance.error('API', 'getMangaDetail failed ($sourceId/$mangaId)', e);
+      registry.breaker.recordFailure(sourceId, e.toString());
+      AppLogger.instance.error('SCRAPER', 'Detail failed ($sourceId/$mangaId)', e);
       rethrow;
     }
   }
@@ -218,21 +229,28 @@ class ApiClient {
     required String chapterId,
     String? mangaId,
   }) async {
-    final uri = Uri.parse(
-      '$_baseUrl/api/chapter/${Uri.encodeComponent(sourceId)}/${Uri.encodeComponent(chapterId)}',
-    ).replace(queryParameters: {
-      if (mangaId != null && mangaId.isNotEmpty) 'manga_id': mangaId,
-    });
+    await SourceRegistry.instance.init();
+    final registry = SourceRegistry.instance;
+    final src = registry.get(sourceId);
+    if (src == null) throw Exception('Unknown source: $sourceId');
+
+    final paused = registry.breaker.isTripped(sourceId);
+    if (paused != null) {
+      throw Exception('Source paused for safety: $paused');
+    }
+
+    final key = 'pages:$sourceId:$chapterId';
+    final cached = _pagesCache[key];
+    if (cached != null && cached.isValid) return cached.value;
 
     try {
-      final res = await http.get(uri).timeout(_timeout);
-      if (res.statusCode != 200) {
-        throw Exception('HTTP ${res.statusCode}: ${res.body}');
-      }
-      final data = jsonDecode(res.body) as Map<String, dynamic>;
-      return ChapterPages.fromJson(data['chapter'] as Map<String, dynamic>);
+      final pages = await src.getChapterPages(chapterId, mangaId: mangaId);
+      registry.breaker.recordSuccess(sourceId);
+      _pagesCache[key] = _CacheEntry(pages, const Duration(minutes: 15));
+      return pages;
     } catch (e) {
-      AppLogger.instance.error('API', 'getChapterPages failed ($sourceId/$chapterId)', e);
+      registry.breaker.recordFailure(sourceId, e.toString());
+      AppLogger.instance.error('SCRAPER', 'Pages failed ($sourceId/$chapterId)', e);
       rethrow;
     }
   }

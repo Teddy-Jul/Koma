@@ -132,8 +132,6 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
     final cover = _detail?.coverUrl.isNotEmpty == true
         ? _detail!.coverUrl
         : widget.initialCover;
-    final proxiedCover =
-        ApiClient.instance.proxyImageUrl(cover, _activeSourceId);
 
     return Scaffold(
       appBar: AppBar(
@@ -164,12 +162,13 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
                     ),
                   ),
                 )
-              : _buildDetail(proxiedCover),
+              : _buildDetail(cover),
     );
   }
 
-  Widget _buildDetail(String proxiedCover) {
+  Widget _buildDetail(String coverUrl) {
     final d = _detail!;
+    final headers = ApiClient.instance.imageHeadersFor(_activeSourceId);
     return ListView(
       padding: const EdgeInsets.all(14),
       children: [
@@ -181,9 +180,10 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
               child: SizedBox(
                 width: 110,
                 height: 158,
-                child: proxiedCover.isNotEmpty
+                child: coverUrl.isNotEmpty
                     ? CachedNetworkImage(
-                        imageUrl: proxiedCover,
+                        imageUrl: coverUrl,
+                        httpHeaders: headers,
                         fit: BoxFit.cover,
                         errorWidget: (_, __, ___) =>
                             const Icon(Icons.broken_image),

@@ -225,10 +225,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
         children: [
           const Icon(Icons.cloud_off, size: 48),
           const SizedBox(height: 12),
-          Text(
-            'Could not connect to backend (${ApiClient.instance.baseUrl})',
+          const Text(
+            'Could not load manga feed',
             textAlign: TextAlign.center,
-            style: const TextStyle(fontWeight: FontWeight.bold),
+            style: TextStyle(fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 8),
           Text(
@@ -333,7 +333,7 @@ class _MangaCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final proxied = ApiClient.instance.proxyImageUrl(item.coverUrl, item.sourceId);
+    final headers = ApiClient.instance.imageHeadersFor(item.sourceId);
 
     return GestureDetector(
       onTap: onTap,
@@ -343,9 +343,10 @@ class _MangaCard extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            if (proxied.isNotEmpty)
+            if (item.coverUrl.isNotEmpty)
               CachedNetworkImage(
-                imageUrl: proxied,
+                imageUrl: item.coverUrl,
+                httpHeaders: headers,
                 fit: BoxFit.cover,
                 placeholder: (_, __) => Container(color: Colors.black26),
                 errorWidget: (_, __, ___) => const Center(

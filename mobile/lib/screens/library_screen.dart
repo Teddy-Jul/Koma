@@ -122,16 +122,19 @@ class _LibraryScreenState extends State<LibraryScreen>
         itemCount: _bookmarks.length,
         itemBuilder: (context, idx) {
           final bm = _bookmarks[idx];
-          final proxied =
-              ApiClient.instance.proxyImageUrl(bm.coverUrl, bm.sourceId);
           return ListTile(
             leading: ClipRRect(
               borderRadius: BorderRadius.circular(6),
               child: SizedBox(
                 width: 46,
                 height: 64,
-                child: proxied.isNotEmpty
-                    ? CachedNetworkImage(imageUrl: proxied, fit: BoxFit.cover)
+                child: bm.coverUrl.isNotEmpty
+                    ? CachedNetworkImage(
+                        imageUrl: bm.coverUrl,
+                        httpHeaders:
+                            ApiClient.instance.imageHeadersFor(bm.sourceId),
+                        fit: BoxFit.cover,
+                      )
                     : Container(color: Colors.black26),
               ),
             ),
@@ -173,16 +176,19 @@ class _LibraryScreenState extends State<LibraryScreen>
       itemCount: _history.length,
       itemBuilder: (context, idx) {
         final h = _history[idx];
-        final proxied =
-            ApiClient.instance.proxyImageUrl(h.coverUrl, h.sourceId);
         return ListTile(
           leading: ClipRRect(
             borderRadius: BorderRadius.circular(6),
             child: SizedBox(
               width: 46,
               height: 64,
-              child: proxied.isNotEmpty
-                  ? CachedNetworkImage(imageUrl: proxied, fit: BoxFit.cover)
+              child: h.coverUrl.isNotEmpty
+                  ? CachedNetworkImage(
+                      imageUrl: h.coverUrl,
+                      httpHeaders:
+                          ApiClient.instance.imageHeadersFor(h.sourceId),
+                      fit: BoxFit.cover,
+                    )
                   : Container(color: Colors.black26),
             ),
           ),
