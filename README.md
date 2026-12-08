@@ -6,13 +6,14 @@ A fast, lightweight, **100% standalone Android manga reader** built with **Flutt
 
 ## Download for Android
 
-Scan this QR code with your Android phone to open the latest GitHub Release and download the `.apk`:
+Scan this QR code with your Android phone to directly download the latest `.apk`:
 
 <p align="center">
   <img src="docs/download-qr.png" alt="Scan to download Koma Android APK" width="220" />
 </p>
 
-- **Direct Releases Link:** [github.com/Teddy-Jul/Koma/releases/latest](https://github.com/Teddy-Jul/Koma/releases/latest)
+- **Direct APK Download:** [app-release.apk](https://github.com/Teddy-Jul/Koma/releases/latest/download/app-release.apk)
+- **All Releases:** [github.com/Teddy-Jul/Koma/releases/latest](https://github.com/Teddy-Jul/Koma/releases/latest)
 
 > **Note:** To publish an APK for the QR code, build it with `flutter build apk --release` inside `mobile/` and upload `build/app/outputs/flutter-apk/app-release.apk` to a GitHub Release.
 
