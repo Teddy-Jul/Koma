@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../models/manga.dart';
 import '../services/api_client.dart';
 import '../services/local_db.dart';
+import '../widgets/manga_filter_sheet.dart';
 import 'manga_detail_screen.dart';
 
 /// Dedicated screen when opening a single installed website from Sources.
@@ -20,7 +21,7 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
   List<MangaSummary> _items = [];
   List<String> _langs = ['id', 'en'];
-  String _typeFilter = 'All';
+  final MangaFilterState _filter = MangaFilterState();
   bool _loading = true;
   String? _error;
 
@@ -79,14 +80,34 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
     }
   }
 
+  void _openFilterSheet() {
+    showMangaFilterSheet(
+      context: context,
+      items: _items,
+      filter: _filter,
+      onChanged: () => setState(() {}),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final filtered = _typeFilter == 'All'
-        ? _items
-        : _items.where((m) => m.mangaType == _typeFilter).toList();
+    final cs = Theme.of(context).colorScheme;
+    final filtered = applyMangaFilters(_items, _filter);
 
     return Scaffold(
-      appBar: AppBar(title: Text(widget.source.name)),
+      appBar: AppBar(
+        title: Text(widget.source.name),
+        actions: [
+          IconButton(
+            icon: Icon(
+              Icons.tune,
+              color: _filter.isActive ? cs.primary : null,
+            ),
+            tooltip: 'Filters',
+            onPressed: _openFilterSheet,
+          ),
+        ],
+      ),
       body: Column(
         children: [
           Padding(
@@ -126,8 +147,8 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
                   padding: const EdgeInsets.only(right: 8),
                   child: ChoiceChip(
                     label: Text(t),
-                    selected: _typeFilter == t,
-                    onSelected: (_) => setState(() => _typeFilter = t),
+                    selected: _filter.typeFilter == t,
+                    onSelected: (_) => setState(() => _filter.typeFilter = t),
                   ),
                 );
               }).toList(),
@@ -156,7 +177,11 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
                           ? ListView(
                               padding: const EdgeInsets.all(32),
                               children: const [
-                                Center(child: Text('No manga found.')),
+                                Center(
+                                  child: Text(
+                                    'No manga found. Try another search or filter.',
+                                  ),
+                                ),
                               ],
                             )
                           : GridView.builder(

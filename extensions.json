@@ -39,17 +39,10 @@
     {
       "id": "kiryuu",
       "name": "Kiryuu",
-      "base_url": "https://v7.kiryuu.to",
+      "base_url": "https://kiryuu.net",
       "langs": ["id"],
       "description": "Indonesian manga, manhwa & manhua",
-      "preset": "generic",
-      "selectors": {
-        "card": "a[href*='/manga/']",
-        "link": "a",
-        "title": "h3, h4",
-        "image": "img",
-        "chapter": ".chapter, .ep"
-      }
+      "preset": "inertia"
     },
     {
       "id": "komikcast",
@@ -57,15 +50,7 @@
       "base_url": "https://komikcast.info",
       "langs": ["id"],
       "description": "Indonesian manga, manhwa & manhua",
-      "preset": "generic",
-      "selectors": {
-        "card": "a[href*='/manga/']",
-        "link": "a",
-        "title": "h3, h4",
-        "image": "img",
-        "chapter": ".chapter, .ep",
-        "detailPath": "manga"
-      }
+      "preset": "inertia"
     },
     {
       "id": "keikomik",

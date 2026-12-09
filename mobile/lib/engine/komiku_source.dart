@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:html/parser.dart' as html_parser;
 
 import '../models/manga.dart';
@@ -39,7 +40,7 @@ class KomikuSource extends MangaSource {
     if (res.statusCode != 200) {
       throw Exception('Komiku HTTP ${res.statusCode}');
     }
-    return res.body;
+    return utf8.decode(res.bodyBytes, allowMalformed: true);
   }
 
   String _normalizeUrl(String? url) {

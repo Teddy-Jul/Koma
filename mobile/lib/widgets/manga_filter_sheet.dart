@@ -1,0 +1,379 @@
+import 'package:flutter/material.dart';
+
+import '../engine/compare.dart';
+import '../models/manga.dart';
+
+/// Shared filter and sort state for manga lists (Dashboard and per-source browse).
+class MangaFilterState {
+  final Set<String> includedGenres;
+  final Set<String> excludedGenres;
+  bool genreMatchAll;
+  RangeValues chapterRange;
+  String typeFilter;
+  String sortBy;
+
+  MangaFilterState({
+    Set<String>? includedGenres,
+    Set<String>? excludedGenres,
+    this.genreMatchAll = false,
+    this.chapterRange = const RangeValues(0, 1000),
+    this.typeFilter = 'All',
+    this.sortBy = 'Default',
+  })  : includedGenres = includedGenres ?? {},
+        excludedGenres = excludedGenres ?? {};
+
+  bool get isActive =>
+      typeFilter != 'All' ||
+      sortBy != 'Default' ||
+      chapterRange.start > 0 ||
+      chapterRange.end < 1000 ||
+      includedGenres.isNotEmpty ||
+      excludedGenres.isNotEmpty;
+
+  void reset() {
+    typeFilter = 'All';
+    sortBy = 'Default';
+    chapterRange = const RangeValues(0, 1000);
+    includedGenres.clear();
+    excludedGenres.clear();
+    genreMatchAll = false;
+  }
+}
+
+/// Applies type, genre include/exclude, chapter range, and sorting to [items].
+List<MangaSummary> applyMangaFilters(
+  List<MangaSummary> items,
+  MangaFilterState filter,
+) {
+  var visible = filter.typeFilter == 'All'
+      ? List<MangaSummary>.from(items)
+      : items.where((m) => m.mangaType == filter.typeFilter).toList();
+
+  if (filter.excludedGenres.isNotEmpty) {
+    visible = visible.where((m) {
+      final itemKeys = m.genres.map(normalizeGenreKey).toSet();
+      return !filter.excludedGenres.any(itemKeys.contains);
+    }).toList();
+  }
+
+  if (filter.includedGenres.isNotEmpty) {
+    visible = visible.where((m) {
+      final itemKeys = m.genres.map(normalizeGenreKey).toSet();
+      if (itemKeys.isEmpty) return false;
+      if (filter.genreMatchAll) {
+        return filter.includedGenres.every(itemKeys.contains);
+      }
+      return filter.includedGenres.any(itemKeys.contains);
+    }).toList();
+  }
+
+  if (filter.chapterRange.start > 0 || filter.chapterRange.end < 1000) {
+    visible = visible.where((m) {
+      if (m.chapterNumber < filter.chapterRange.start) return false;
+      if (filter.chapterRange.end < 1000 &&
+          m.chapterNumber > filter.chapterRange.end) {
+        return false;
+      }
+      return true;
+    }).toList();
+  }
+
+  if (filter.sortBy == 'Last Updated') {
+    visible.sort((a, b) {
+      final aHas =
+          (a.latestChapter != null && a.latestChapter!.isNotEmpty) ? 1 : 0;
+      final bHas =
+          (b.latestChapter != null && b.latestChapter!.isNotEmpty) ? 1 : 0;
+      if (bHas != aHas) return bHas.compareTo(aHas);
+      return 0;
+    });
+  } else if (filter.sortBy == 'Most Chapters') {
+    visible.sort((a, b) => b.chapterNumber.compareTo(a.chapterNumber));
+  } else if (filter.sortBy == 'Most Popular') {
+    visible.sort((a, b) {
+      final bySites = b.alternatives.length.compareTo(a.alternatives.length);
+      if (bySites != 0) return bySites;
+      return b.chapterNumber.compareTo(a.chapterNumber);
+    });
+  }
+
+  return visible;
+}
+
+/// Opens the half-screen draggable filter sheet for any manga grid screen.
+void showMangaFilterSheet({
+  required BuildContext context,
+  required List<MangaSummary> items,
+  required MangaFilterState filter,
+  required VoidCallback onChanged,
+}) {
+  String genreQuery = '';
+  final sheetCtrl = DraggableScrollableController();
+
+  showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: Theme.of(context).colorScheme.surface,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+    ),
+    builder: (ctx) => Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
+      child: DraggableScrollableSheet(
+        controller: sheetCtrl,
+        initialChildSize: 0.55,
+        minChildSize: 0.35,
+        maxChildSize: 0.92,
+        expand: false,
+        builder: (ctx, sheetScrollCtrl) => StatefulBuilder(
+          builder: (ctx, setModalState) {
+            final distinctGenres = collectDistinctGenres(items);
+            final filteredGenres = distinctGenres.entries.where((e) {
+              if (genreQuery.trim().isEmpty) return true;
+              return e.value
+                  .toLowerCase()
+                  .contains(genreQuery.trim().toLowerCase());
+            }).toList();
+
+            return ListView(
+              controller: sheetScrollCtrl,
+              padding: const EdgeInsets.fromLTRB(18, 10, 18, 28),
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 12),
+                    decoration: BoxDecoration(
+                      color: Colors.grey.shade600,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      'Filters',
+                      style:
+                          TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                    ),
+                    TextButton(
+                      onPressed: () {
+                        filter.reset();
+                        onChanged();
+                        setModalState(() {});
+                      },
+                      child: const Text('Reset'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Genres (tap: include -> exclude -> off)',
+                        style: TextStyle(
+                            fontWeight: FontWeight.w600, fontSize: 13),
+                      ),
+                    ),
+                    SegmentedButton<bool>(
+                      segments: const [
+                        ButtonSegment(value: false, label: Text('OR')),
+                        ButtonSegment(value: true, label: Text('AND')),
+                      ],
+                      selected: {filter.genreMatchAll},
+                      onSelectionChanged: (val) {
+                        filter.genreMatchAll = val.first;
+                        onChanged();
+                        setModalState(() {});
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  onTap: () {
+                    if (sheetCtrl.isAttached) {
+                      sheetCtrl.animateTo(
+                        0.88,
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOut,
+                      );
+                    }
+                  },
+                  onChanged: (v) => setModalState(() => genreQuery = v),
+                  decoration: InputDecoration(
+                    hintText: 'Search genres...',
+                    prefixIcon: const Icon(Icons.search, size: 18),
+                    isDense: true,
+                    filled: true,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide.none,
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(vertical: 8),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                if (distinctGenres.isEmpty)
+                  const Text(
+                    'No genres loaded yet from current items.',
+                    style: TextStyle(fontSize: 12, color: Colors.grey),
+                  )
+                else if (filteredGenres.isEmpty)
+                  const Text(
+                    'No matching genres.',
+                    style: TextStyle(fontSize: 12, color: Colors.grey),
+                  )
+                else
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: filteredGenres.map((entry) {
+                      final key = entry.key;
+                      final isIncluded = filter.includedGenres.contains(key);
+                      final isExcluded = filter.excludedGenres.contains(key);
+
+                      Color? bg;
+                      Color border = Colors.grey.shade700;
+                      IconData? icon;
+                      if (isIncluded) {
+                        bg = Colors.green.withValues(alpha: 0.25);
+                        border = Colors.greenAccent.shade400;
+                        icon = Icons.check;
+                      } else if (isExcluded) {
+                        bg = Colors.red.withValues(alpha: 0.25);
+                        border = Colors.redAccent.shade200;
+                        icon = Icons.close;
+                      }
+
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(16),
+                        onTap: () {
+                          if (!isIncluded && !isExcluded) {
+                            filter.includedGenres.add(key);
+                          } else if (isIncluded) {
+                            filter.includedGenres.remove(key);
+                            filter.excludedGenres.add(key);
+                          } else {
+                            filter.excludedGenres.remove(key);
+                          }
+                          onChanged();
+                          setModalState(() {});
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: bg ?? Colors.white.withValues(alpha: 0.05),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: border),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (icon != null) ...[
+                                Icon(icon, size: 14, color: border),
+                                const SizedBox(width: 4),
+                              ],
+                              Text(
+                                entry.value,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: (isIncluded || isExcluded)
+                                      ? border
+                                      : Colors.white,
+                                  fontWeight: (isIncluded || isExcluded)
+                                      ? FontWeight.w600
+                                      : FontWeight.normal,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                const SizedBox(height: 14),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Chapters (Min - Max)',
+                        style: TextStyle(fontWeight: FontWeight.w600)),
+                    Text(
+                      '${filter.chapterRange.start.round()} - ${filter.chapterRange.end >= 1000 ? '1000+' : filter.chapterRange.end.round()}',
+                      style: const TextStyle(
+                          fontSize: 12, color: Colors.tealAccent),
+                    ),
+                  ],
+                ),
+                RangeSlider(
+                  values: filter.chapterRange,
+                  min: 0,
+                  max: 1000,
+                  divisions: 20,
+                  labels: RangeLabels(
+                    '${filter.chapterRange.start.round()}',
+                    filter.chapterRange.end >= 1000
+                        ? '1000+'
+                        : '${filter.chapterRange.end.round()}',
+                  ),
+                  onChanged: (values) {
+                    filter.chapterRange = values;
+                    onChanged();
+                    setModalState(() {});
+                  },
+                ),
+                const SizedBox(height: 10),
+                const Text('Type',
+                    style: TextStyle(fontWeight: FontWeight.w600)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  children: ['All', 'Manga', 'Manhwa', 'Manhua'].map((t) {
+                    return ChoiceChip(
+                      label: Text(t),
+                      selected: filter.typeFilter == t,
+                      onSelected: (_) {
+                        filter.typeFilter = t;
+                        onChanged();
+                        setModalState(() {});
+                      },
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 14),
+                const Text('Sort By',
+                    style: TextStyle(fontWeight: FontWeight.w600)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    'Default',
+                    'Last Updated',
+                    'Most Chapters',
+                    'Most Popular',
+                  ].map((s) {
+                    return ChoiceChip(
+                      label: Text(s),
+                      selected: filter.sortBy == s,
+                      onSelected: (_) {
+                        filter.sortBy = s;
+                        onChanged();
+                        setModalState(() {});
+                      },
+                    );
+                  }).toList(),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    ),
+  );
+}

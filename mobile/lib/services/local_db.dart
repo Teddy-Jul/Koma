@@ -21,7 +21,7 @@ class LocalDb {
       final dbPath = await getDatabasesPath();
       _db = await openDatabase(
         p.join(dbPath, 'komik_reader.db'),
-        version: 2,
+        version: 3,
         onCreate: (db, version) async => _ensureTables(db),
         onUpgrade: (db, oldVersion, newVersion) async => _ensureTables(db),
       );
@@ -86,6 +86,16 @@ class LocalDb {
         langs TEXT NOT NULL,
         description TEXT NOT NULL,
         preset TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS read_chapters (
+        source_id TEXT NOT NULL,
+        manga_id TEXT NOT NULL,
+        chapter_id TEXT NOT NULL,
+        read_at INTEGER NOT NULL,
+        PRIMARY KEY (source_id, manga_id, chapter_id)
       )
     ''');
   }
@@ -161,7 +171,29 @@ class LocalDb {
       item.toMap(),
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+    await database.insert(
+      'read_chapters',
+      {
+        'source_id': item.sourceId,
+        'manga_id': item.mangaId,
+        'chapter_id': item.chapterId,
+        'read_at': item.readAt,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
     libraryRevision.value++;
+  }
+
+  Future<Set<String>> getReadChapterIds(String sourceId, String mangaId) async {
+    final database = await db;
+    if (database == null) return {};
+    final rows = await database.query(
+      'read_chapters',
+      columns: ['chapter_id'],
+      where: 'source_id = ? AND manga_id = ?',
+      whereArgs: [sourceId, mangaId],
+    );
+    return rows.map((r) => r['chapter_id'] as String).toSet();
   }
 
   Future<void> removeHistory(String sourceId, String mangaId) async {

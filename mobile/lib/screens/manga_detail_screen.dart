@@ -31,8 +31,10 @@ class MangaDetailScreen extends StatefulWidget {
 class _MangaDetailScreenState extends State<MangaDetailScreen> {
   late String _activeSourceId;
   late String _activeMangaId;
+  late List<SourceMatch> _alternatives;
   MangaDetail? _detail;
   HistoryItem? _history;
+  Set<String> _readChapterIds = {};
   bool _loading = true;
   bool _bookmarked = false;
   String? _error;
@@ -42,6 +44,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
     super.initState();
     _activeSourceId = widget.sourceId;
     _activeMangaId = widget.mangaId;
+    _alternatives = List<SourceMatch>.from(widget.alternatives);
     _load();
   }
 
@@ -64,13 +67,19 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
         _activeSourceId,
         _activeMangaId,
       );
+      final readIds = await LocalDb.instance.getReadChapterIds(
+        _activeSourceId,
+        _activeMangaId,
+      );
       if (mounted) {
         setState(() {
           _detail = detail;
           _bookmarked = isBm;
           _history = hist;
+          _readChapterIds = readIds;
           _loading = false;
         });
+        _refreshCrossSourceMatches(detail);
       }
     } catch (e) {
       if (mounted) {
@@ -115,6 +124,35 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
     }
   }
 
+  Future<void> _refreshCrossSourceMatches(MangaDetail detail) async {
+    final found = await ApiClient.instance.findCrossSourceMatches(
+      title: detail.title,
+      langs: widget.langs,
+    );
+    if (!mounted || found.isEmpty) return;
+
+    final bySource = <String, SourceMatch>{
+      for (final m in _alternatives) m.sourceId: m,
+    };
+    for (final m in found) {
+      bySource.putIfAbsent(m.sourceId, () => m);
+    }
+    // Ensure active source is included with accurate latest chapter count
+    final topCh = detail.chapters.isNotEmpty ? detail.chapters.first : null;
+    final topNum = topCh != null ? (double.tryParse(topCh.number) ?? 0.0) : 0.0;
+    bySource[detail.sourceId] = SourceMatch(
+      sourceId: detail.sourceId,
+      sourceName: detail.sourceName,
+      mangaId: detail.id,
+      latestChapter: topCh != null ? 'Chapter ${topCh.number}' : null,
+      chapterNumber: topNum,
+    );
+
+    final merged = bySource.values.toList()
+      ..sort((a, b) => b.chapterNumber.compareTo(a.chapterNumber));
+    setState(() => _alternatives = merged);
+  }
+
   ChapterSummary _earliestChapter(List<ChapterSummary> chapters) {
     return chapters.reduce((a, b) {
       final na = double.tryParse(a.number) ?? double.infinity;
@@ -149,7 +187,13 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
       ),
     );
     final hist = await LocalDb.instance.getHistoryForManga(d.sourceId, d.id);
-    if (mounted) setState(() => _history = hist);
+    final readIds = await LocalDb.instance.getReadChapterIds(d.sourceId, d.id);
+    if (mounted) {
+      setState(() {
+        _history = hist;
+        _readChapterIds = readIds;
+      });
+    }
   }
 
   @override
@@ -249,7 +293,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
             ),
           ],
         ),
-        if (widget.alternatives.length > 1) ...[
+        if (_alternatives.length > 1) ...[
           const SizedBox(height: 14),
           const Text(
             'Compare Sources (Switch Website)',
@@ -259,7 +303,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
           Wrap(
             spacing: 8,
             runSpacing: 6,
-            children: widget.alternatives.map((alt) {
+            children: _alternatives.map((alt) {
               final selected = alt.sourceId == _activeSourceId &&
                   alt.mangaId == _activeMangaId;
               return ChoiceChip(
@@ -301,25 +345,43 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
           style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
         ),
         const SizedBox(height: 8),
-        ...d.chapters.map((ch) => ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(
-                'Chapter ${ch.number}${ch.title != null && ch.title!.isNotEmpty ? ' - ${ch.title}' : ''}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: ch.releasedAt != null || ch.lang != null
-                  ? Text(
-                      [
-                        if (ch.lang != null) ch.lang!.toUpperCase(),
-                        if (ch.releasedAt != null) ch.releasedAt!,
-                      ].join(' • '),
-                      style: const TextStyle(fontSize: 12),
-                    )
-                  : null,
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => _openChapter(ch),
-            )),
+        ...d.chapters.map((ch) {
+          final baseLabel = 'Chapter ${ch.number}';
+          final extra = (ch.title != null &&
+                  ch.title!.trim().isNotEmpty &&
+                  ch.title!.trim().toLowerCase() != baseLabel.toLowerCase())
+              ? ' - ${ch.title}'
+              : '';
+          final isRead =
+              _readChapterIds.contains(ch.id) || _history?.chapterId == ch.id;
+          return ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(
+              '$baseLabel$extra',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: isRead ? TextStyle(color: Colors.grey.shade500) : null,
+            ),
+            subtitle: ch.releasedAt != null || ch.lang != null
+                ? Text(
+                    [
+                      if (ch.lang != null) ch.lang!.toUpperCase(),
+                      if (ch.releasedAt != null) ch.releasedAt!,
+                    ].join(' • '),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: isRead ? Colors.grey.shade600 : null,
+                    ),
+                  )
+                : null,
+            trailing: Icon(
+              isRead ? Icons.check : Icons.chevron_right,
+              color: isRead ? Colors.grey.shade600 : null,
+              size: isRead ? 18 : null,
+            ),
+            onTap: () => _openChapter(ch),
+          );
+        }),
       ],
     );
   }

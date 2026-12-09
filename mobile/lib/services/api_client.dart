@@ -116,16 +116,26 @@ class ApiClient {
     String? name,
     List<String>? langs,
   }) async {
+    await SourceRegistry.instance.init();
     final cfg = await buildCustomConfigFromUrl(
       rawUrl: url,
       name: name,
-      langs: langs ?? const ['id', 'en'],
+      langs: langs,
     );
-    await SourceRegistry.instance.installCustom(cfg);
+    // If this domain matches a known catalog source, use its tuned selectors
+    // instead of creating a duplicate entry.
+    final host = Uri.tryParse(cfg.baseUrl)?.host.replaceFirst('www.', '') ?? '';
+    final catalogMatch = SourceRegistry.instance.getCatalog().where((c) {
+      final cHost = Uri.tryParse(c.baseUrl)?.host.replaceFirst('www.', '') ?? '';
+      return cHost.isNotEmpty && cHost == host;
+    }).toList();
+
+    final finalCfg = catalogMatch.isNotEmpty ? catalogMatch.first : cfg;
+    await SourceRegistry.instance.installCustom(finalCfg);
     sourcesRevision.value++;
     AppLogger.instance.info(
       'SOURCES',
-      'Added custom site: ${cfg.name} (${cfg.preset.name})',
+      'Added custom site: ${finalCfg.name} (${finalCfg.preset.name})',
     );
   }
 
@@ -238,6 +248,51 @@ class ApiClient {
     final finalItems =
         trimmed.isNotEmpty ? _filterByRelevance(merged, trimmed) : merged;
     return MangaListResult(items: finalItems, warnings: warnings);
+  }
+
+  /// Search all enabled sources for a specific manga title so MangaDetailScreen
+  /// can show every website that carries this comic, even if it was not on their
+  /// latest homepage feed.
+  Future<List<SourceMatch>> findCrossSourceMatches({
+    required String title,
+    required List<String> langs,
+  }) async {
+    await SourceRegistry.instance.init();
+    final sources = SourceRegistry.instance.enabledForLangs(langs);
+    final targetKey = normalizeTitle(title);
+    if (targetKey.isEmpty) return const [];
+
+    final matches = <SourceMatch>[];
+    await Future.wait(
+      sources.map((src) async {
+        final id = src.info.id;
+        if (SourceRegistry.instance.breaker.isTripped(id) != null) return;
+        try {
+          final items = await src.search(title, 1, langs);
+          for (final item in items) {
+            final keys = <String>[
+              normalizeTitle(item.title),
+              ...item.altTitles.map(normalizeTitle),
+            ];
+            if (keys.contains(targetKey)) {
+              matches.add(
+                SourceMatch(
+                  sourceId: item.sourceId,
+                  sourceName: item.sourceName,
+                  mangaId: item.id,
+                  latestChapter: item.latestChapter,
+                  chapterNumber: item.chapterNumber,
+                ),
+              );
+              break;
+            }
+          }
+        } catch (_) {}
+      }),
+    );
+
+    matches.sort((a, b) => b.chapterNumber.compareTo(a.chapterNumber));
+    return matches;
   }
 
   /// Filter out unrelated sidebar/recommended cards scraped during search and

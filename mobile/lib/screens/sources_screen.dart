@@ -109,7 +109,7 @@ class _SourcesScreenState extends State<SourcesScreen>
   Future<void> _showAddUrlDialog() async {
     final urlCtrl = TextEditingController();
     final nameCtrl = TextEditingController();
-    String selectedLang = 'id';
+    String selectedLang = 'auto';
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -134,16 +134,23 @@ class _SourcesScreenState extends State<SourcesScreen>
                 ),
               ),
               const SizedBox(height: 12),
-              Row(
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   const Text('Language: '),
-                  const SizedBox(width: 8),
+                  ChoiceChip(
+                    label: const Text('Auto'),
+                    selected: selectedLang == 'auto',
+                    onSelected: (_) =>
+                        setModalState(() => selectedLang = 'auto'),
+                  ),
                   ChoiceChip(
                     label: const Text('ID'),
                     selected: selectedLang == 'id',
                     onSelected: (_) => setModalState(() => selectedLang = 'id'),
                   ),
-                  const SizedBox(width: 6),
                   ChoiceChip(
                     label: const Text('EN'),
                     selected: selectedLang == 'en',
@@ -173,7 +180,7 @@ class _SourcesScreenState extends State<SourcesScreen>
       await ApiClient.instance.addCustomUrl(
         url: urlCtrl.text.trim(),
         name: nameCtrl.text.trim(),
-        langs: [selectedLang],
+        langs: selectedLang == 'auto' ? null : [selectedLang],
       );
       await _load();
       if (mounted) {
@@ -228,9 +235,9 @@ class _SourcesScreenState extends State<SourcesScreen>
             tooltip: 'Add Extension Repo',
             onPressed: _showAddRepoDialog,
           ),
-          TextButton.icon(
+          IconButton(
             icon: const Icon(Icons.add_link),
-            label: const Text('Add URL'),
+            tooltip: 'Add Website by URL',
             onPressed: _showAddUrlDialog,
           ),
         ],

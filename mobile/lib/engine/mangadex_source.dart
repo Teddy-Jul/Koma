@@ -68,11 +68,20 @@ class MangaDexSource extends MangaSource {
     return '';
   }
 
-  MangaSummary _toSummary(Map<String, dynamic> manga) {
+  MangaSummary _toSummary(
+    Map<String, dynamic> manga, [
+    Map<String, String> chapterMap = const {},
+  ]) {
     final attrs = manga['attributes'] as Map<String, dynamic>? ?? {};
-    final lastCh = attrs['lastChapter'] as String?;
-    final latestChapter =
-        (lastCh != null && lastCh.isNotEmpty) ? 'Ch. $lastCh' : null;
+    final latestChId = attrs['latestUploadedChapter'] as String?;
+    final resolvedCh = (latestChId != null && chapterMap.containsKey(latestChId))
+        ? chapterMap[latestChId]
+        : null;
+    final rawLastCh = attrs['lastChapter'] as String?;
+    final chNumStr = (resolvedCh != null && resolvedCh.isNotEmpty)
+        ? resolvedCh
+        : ((rawLastCh != null && rawLastCh.isNotEmpty) ? rawLastCh : null);
+    final latestChapter = chNumStr != null ? 'Ch. $chNumStr' : null;
 
     final altTitles = <String>[];
     for (final entry in (attrs['altTitles'] as List<dynamic>? ?? [])) {
@@ -100,7 +109,7 @@ class MangaDexSource extends MangaSource {
       title: _pickLocalized(attrs['title'] as Map<String, dynamic>?, 'Untitled'),
       coverUrl: _extractCover(manga, '256'),
       latestChapter: latestChapter,
-      chapterNumber: parseChapterNumber(lastCh),
+      chapterNumber: parseChapterNumber(chNumStr),
       mangaType: _mapType(attrs['originalLanguage'] as String?),
       status: attrs['status'] as String?,
       langs: const ['en', 'id'],
@@ -123,6 +132,46 @@ class MangaDexSource extends MangaSource {
     return parts.join('&');
   }
 
+  Future<Map<String, String>> _fetchLatestChapterNumbers(
+    List<dynamic> rawList,
+  ) async {
+    final ids = <String>{};
+    for (final entry in rawList) {
+      if (entry is! Map<String, dynamic>) continue;
+      final attrs = entry['attributes'] as Map<String, dynamic>?;
+      final chId = attrs?['latestUploadedChapter'] as String?;
+      if (chId != null && chId.isNotEmpty) {
+        ids.add(chId);
+      }
+    }
+    if (ids.isEmpty) return const {};
+
+    try {
+      final qs = _buildQuery({
+        'limit': 100,
+        'ids[]': ids.take(100).toList(),
+      });
+      final res = await AppHttpClient.instance.client
+          .get(Uri.parse('$_apiBase/chapter?$qs'), headers: imageHeaders)
+          .timeout(const Duration(seconds: 10));
+      if (res.statusCode != 200) return const {};
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      final out = <String, String>{};
+      for (final ch in (data['data'] as List<dynamic>? ?? [])) {
+        if (ch is! Map<String, dynamic>) continue;
+        final id = ch['id'] as String? ?? '';
+        final attrs = ch['attributes'] as Map<String, dynamic>?;
+        final numStr = attrs?['chapter'] as String?;
+        if (id.isNotEmpty && numStr != null && numStr.isNotEmpty) {
+          out[id] = numStr;
+        }
+      }
+      return out;
+    } catch (_) {
+      return const {};
+    }
+  }
+
   @override
   Future<List<MangaSummary>> getLatest(int page, List<String> langs) async {
     final offset = (page - 1).clamp(0, 1000) * _pageSize;
@@ -141,8 +190,10 @@ class MangaDexSource extends MangaSource {
       throw Exception('MangaDex HTTP ${res.statusCode}');
     }
     final data = jsonDecode(res.body) as Map<String, dynamic>;
-    return (data['data'] as List<dynamic>? ?? [])
-        .map((e) => _toSummary(e as Map<String, dynamic>))
+    final rawList = data['data'] as List<dynamic>? ?? [];
+    final chapterMap = await _fetchLatestChapterNumbers(rawList);
+    return rawList
+        .map((e) => _toSummary(e as Map<String, dynamic>, chapterMap))
         .toList();
   }
 
@@ -169,8 +220,10 @@ class MangaDexSource extends MangaSource {
       throw Exception('MangaDex HTTP ${res.statusCode}');
     }
     final data = jsonDecode(res.body) as Map<String, dynamic>;
-    return (data['data'] as List<dynamic>? ?? [])
-        .map((e) => _toSummary(e as Map<String, dynamic>))
+    final rawList = data['data'] as List<dynamic>? ?? [];
+    final chapterMap = await _fetchLatestChapterNumbers(rawList);
+    return rawList
+        .map((e) => _toSummary(e as Map<String, dynamic>, chapterMap))
         .toList();
   }
 
