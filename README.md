@@ -49,24 +49,3 @@ Koma/
 ├── backend/                # Optional Rust (Axum) scraper & image proxy server
 └── docs/                   # Documentation assets (download QR code)
 ```
-
----
-
-## Building from Source
-
-### Android App (`mobile/`)
-```powershell
-cd mobile
-flutter pub get
-flutter test
-flutter build apk --release
-```
-The release APK will be generated at `mobile/build/app/outputs/flutter-apk/app-release.apk`.
-
-### Optional Rust Backend (`backend/`)
-If you ever want to run a central scraper/proxy server instead of on-device scraping:
-```powershell
-cd backend
-cargo test
-cargo run
-```
