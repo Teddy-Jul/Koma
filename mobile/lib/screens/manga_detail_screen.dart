@@ -35,6 +35,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
   MangaDetail? _detail;
   HistoryItem? _history;
   Set<String> _readChapterIds = {};
+  bool _chaptersNewestFirst = true;
   bool _loading = true;
   bool _bookmarked = false;
   String? _error;
@@ -98,6 +99,18 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
       await LocalDb.instance.removeBookmark(d.sourceId, d.id);
       setState(() => _bookmarked = false);
     } else {
+      if (await LocalDb.instance.isSourceIncognito(d.sourceId)) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Incognito mode is ON for ${d.sourceName}. Bookmarks are disabled.',
+              ),
+            ),
+          );
+        }
+        return;
+      }
       final latest = d.chapters.isNotEmpty ? d.chapters.first : null;
       final latestNum =
           latest != null ? (double.tryParse(latest.number) ?? 0.0) : 0.0;
@@ -168,6 +181,73 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
       }
     }
     return _earliestChapter(chapters);
+  }
+
+  Future<void> _showChapterActions(
+    ChapterSummary ch,
+    List<ChapterSummary> allChapters,
+    bool isRead,
+  ) async {
+    final d = _detail;
+    if (d == null) return;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(isRead ? Icons.visibility_off : Icons.check),
+              title: Text(isRead ? 'Mark as unread' : 'Mark as read'),
+              onTap: () => Navigator.of(ctx).pop(isRead ? 'unread' : 'read'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.done_all),
+              title: const Text('Mark all previous chapters as read'),
+              onTap: () => Navigator.of(ctx).pop('mark_prev'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (action == null || !mounted) return;
+
+    if (action == 'read') {
+      await LocalDb.instance.markChapterRead(d.sourceId, d.id, ch.id);
+      setState(() => _readChapterIds.add(ch.id));
+    } else if (action == 'unread') {
+      await LocalDb.instance.markChapterUnread(d.sourceId, d.id, ch.id);
+      setState(() => _readChapterIds.remove(ch.id));
+    } else if (action == 'mark_prev') {
+      final targetNum = double.tryParse(ch.number) ?? 0.0;
+      final prevIds = allChapters
+          .where((c) => (double.tryParse(c.number) ?? 0.0) <= targetNum)
+          .map((c) => c.id)
+          .toList();
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Mark previous as read?'),
+          content: Text(
+            'Mark ${prevIds.length} chapters up to Chapter ${ch.number} as read?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Confirm'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed == true && mounted) {
+        await LocalDb.instance.markChaptersRead(d.sourceId, d.id, prevIds);
+        setState(() => _readChapterIds.addAll(prevIds));
+      }
+    }
   }
 
   Future<void> _openChapter(ChapterSummary ch) async {
@@ -340,12 +420,34 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
           ),
         ],
         const Divider(height: 28),
-        Text(
-          'Chapters (${d.chapters.length})',
-          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              'Chapters (${d.chapters.length})',
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
+            TextButton.icon(
+              onPressed: () => setState(
+                () => _chaptersNewestFirst = !_chaptersNewestFirst,
+              ),
+              icon: const Icon(Icons.swap_vert, size: 18),
+              label: Text(_chaptersNewestFirst ? 'Newest' : 'Oldest'),
+            ),
+          ],
         ),
         const SizedBox(height: 8),
-        ...d.chapters.map((ch) {
+        ...(() {
+          final sorted = List<ChapterSummary>.from(d.chapters)
+            ..sort((a, b) {
+              final na = double.tryParse(a.number) ?? 0.0;
+              final nb = double.tryParse(b.number) ?? 0.0;
+              return _chaptersNewestFirst
+                  ? nb.compareTo(na)
+                  : na.compareTo(nb);
+            });
+          return sorted;
+        })().map((ch) {
           final baseLabel = 'Chapter ${ch.number}';
           final extra = (ch.title != null &&
                   ch.title!.trim().isNotEmpty &&
@@ -380,6 +482,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
               size: isRead ? 18 : null,
             ),
             onTap: () => _openChapter(ch),
+            onLongPress: () => _showChapterActions(ch, d.chapters, isRead),
           );
         }),
       ],

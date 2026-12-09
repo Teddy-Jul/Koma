@@ -1,7 +1,7 @@
 name: komik_reader
 description: High-performance multi-source manga reader with unified dashboard, language filtering, cross-source comparison, and bookmark update notifications.
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.0.1+2
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
@@ -16,6 +16,7 @@ dependencies:
   http: ^1.2.2
   path: ^1.9.0
   sqflite: ^2.4.1
+  webview_flutter: ^4.14.1
 
 dev_dependencies:
   flutter_test:

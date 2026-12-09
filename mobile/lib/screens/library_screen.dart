@@ -19,14 +19,71 @@ class _LibraryScreenState extends State<LibraryScreen>
   late final TabController _tabCtrl;
   List<BookmarkItem> _bookmarks = [];
   List<HistoryItem> _history = [];
+  final Set<String> _selectedKeys = {};
   bool _checkingUpdates = false;
+
+  bool get _selecting => _selectedKeys.isNotEmpty;
+
+  String _itemKey(String sourceId, String mangaId) => '$sourceId|$mangaId';
+
+  void _toggleSelect(String key) {
+    setState(() {
+      if (!_selectedKeys.add(key)) {
+        _selectedKeys.remove(key);
+      }
+    });
+  }
+
+  void _selectAllInActiveTab() {
+    final keys = _tabCtrl.index == 0
+        ? _bookmarks.map((b) => _itemKey(b.sourceId, b.mangaId)).toSet()
+        : _history.map((h) => _itemKey(h.sourceId, h.mangaId)).toSet();
+    setState(() {
+      if (_selectedKeys.length == keys.length && keys.isNotEmpty) {
+        _selectedKeys.clear();
+      } else {
+        _selectedKeys
+          ..clear()
+          ..addAll(keys);
+      }
+    });
+  }
+
+  Future<void> _deleteSelected() async {
+    if (_selectedKeys.isEmpty) return;
+    final count = _selectedKeys.length;
+    final isBookmarks = _tabCtrl.index == 0;
+    final ok = await _confirmDelete(
+      isBookmarks ? 'Remove Bookmarks' : 'Remove History',
+      'Remove $count selected ${isBookmarks ? 'bookmark(s)' : 'history item(s)'}?',
+    );
+    if (!ok) return;
+
+    final keys = List<String>.from(_selectedKeys);
+    for (final k in keys) {
+      final sep = k.indexOf('|');
+      if (sep <= 0) continue;
+      final sourceId = k.substring(0, sep);
+      final mangaId = k.substring(sep + 1);
+      if (isBookmarks) {
+        await LocalDb.instance.removeBookmark(sourceId, mangaId);
+      } else {
+        await LocalDb.instance.removeHistory(sourceId, mangaId);
+      }
+    }
+    if (mounted) {
+      setState(() => _selectedKeys.clear());
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     _tabCtrl = TabController(length: 2, vsync: this);
     _tabCtrl.addListener(() {
-      if (mounted) setState(() {});
+      if (mounted) {
+        setState(() => _selectedKeys.clear());
+      }
     });
     _loadData();
     LocalDb.instance.libraryRevision.addListener(_loadData);
@@ -101,38 +158,60 @@ class _LibraryScreenState extends State<LibraryScreen>
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Library'),
-        actions: [
-          if (_tabCtrl.index == 1 && _history.isNotEmpty)
-            IconButton(
-              icon: const Icon(Icons.delete_sweep_outlined),
-              tooltip: 'Clear history',
-              onPressed: () async {
-                final ok = await _confirmDelete(
-                  'Clear Reading History',
-                  'Remove all reading history entries?',
-                );
-                if (ok) {
-                  await LocalDb.instance.clearHistory();
-                }
-              },
-            ),
-          if (_checkingUpdates)
-            const Padding(
-              padding: EdgeInsets.all(14),
-              child: SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
-            )
-          else
-            IconButton(
-              icon: const Icon(Icons.notifications_active_outlined),
-              tooltip: 'Check bookmark updates',
-              onPressed: _checkUpdates,
-            ),
-        ],
+        leading: _selecting
+            ? IconButton(
+                icon: const Icon(Icons.close),
+                tooltip: 'Cancel selection',
+                onPressed: () => setState(() => _selectedKeys.clear()),
+              )
+            : null,
+        title: Text(
+          _selecting ? '${_selectedKeys.length} selected' : 'Library',
+        ),
+        actions: _selecting
+            ? [
+                IconButton(
+                  icon: const Icon(Icons.select_all),
+                  tooltip: 'Select all',
+                  onPressed: _selectAllInActiveTab,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                  tooltip: 'Remove selected',
+                  onPressed: _deleteSelected,
+                ),
+              ]
+            : [
+                if (_tabCtrl.index == 1 && _history.isNotEmpty)
+                  IconButton(
+                    icon: const Icon(Icons.delete_sweep_outlined),
+                    tooltip: 'Clear history',
+                    onPressed: () async {
+                      final ok = await _confirmDelete(
+                        'Clear Reading History',
+                        'Remove all reading history entries?',
+                      );
+                      if (ok) {
+                        await LocalDb.instance.clearHistory();
+                      }
+                    },
+                  ),
+                if (_checkingUpdates)
+                  const Padding(
+                    padding: EdgeInsets.all(14),
+                    child: SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  )
+                else
+                  IconButton(
+                    icon: const Icon(Icons.notifications_active_outlined),
+                    tooltip: 'Check bookmark updates',
+                    onPressed: _checkUpdates,
+                  ),
+              ],
         bottom: TabBar(
           controller: _tabCtrl,
           tabs: [
@@ -163,7 +242,10 @@ class _LibraryScreenState extends State<LibraryScreen>
         itemCount: _bookmarks.length,
         itemBuilder: (context, idx) {
           final bm = _bookmarks[idx];
+          final key = _itemKey(bm.sourceId, bm.mangaId);
+          final selected = _selectedKeys.contains(key);
           return ListTile(
+            selected: selected,
             leading: ClipRRect(
               borderRadius: BorderRadius.circular(6),
               child: SizedBox(
@@ -183,17 +265,18 @@ class _LibraryScreenState extends State<LibraryScreen>
             subtitle: Text(
               '${bm.sourceName}${bm.lastKnownChapter != null ? ' • ${bm.lastKnownChapter}' : ''}',
             ),
-            trailing: const Icon(Icons.chevron_right),
-            onLongPress: () async {
-              final ok = await _confirmDelete(
-                'Remove Bookmark',
-                'Remove "${bm.title}" from bookmarks?',
-              );
-              if (ok) {
-                await LocalDb.instance.removeBookmark(bm.sourceId, bm.mangaId);
-              }
-            },
+            trailing: _selecting
+                ? Checkbox(
+                    value: selected,
+                    onChanged: (_) => _toggleSelect(key),
+                  )
+                : const Icon(Icons.chevron_right),
+            onLongPress: () => _toggleSelect(key),
             onTap: () async {
+              if (_selecting) {
+                _toggleSelect(key);
+                return;
+              }
               await Navigator.of(context).push(
                 MaterialPageRoute(
                   builder: (_) => MangaDetailScreen(
@@ -220,7 +303,10 @@ class _LibraryScreenState extends State<LibraryScreen>
       itemCount: _history.length,
       itemBuilder: (context, idx) {
         final h = _history[idx];
+        final key = _itemKey(h.sourceId, h.mangaId);
+        final selected = _selectedKeys.contains(key);
         return ListTile(
+          selected: selected,
           leading: ClipRRect(
             borderRadius: BorderRadius.circular(6),
             child: SizedBox(
@@ -238,17 +324,18 @@ class _LibraryScreenState extends State<LibraryScreen>
           ),
           title: Text(h.title, maxLines: 1, overflow: TextOverflow.ellipsis),
           subtitle: Text('${h.sourceName} • Last read: Ch. ${h.chapterNumber}'),
-          trailing: const Icon(Icons.chevron_right),
-          onLongPress: () async {
-            final ok = await _confirmDelete(
-              'Remove History',
-              'Remove "${h.title}" from reading history?',
-            );
-            if (ok) {
-              await LocalDb.instance.removeHistory(h.sourceId, h.mangaId);
-            }
-          },
+          trailing: _selecting
+              ? Checkbox(
+                  value: selected,
+                  onChanged: (_) => _toggleSelect(key),
+                )
+              : const Icon(Icons.chevron_right),
+          onLongPress: () => _toggleSelect(key),
           onTap: () async {
+            if (_selecting) {
+              _toggleSelect(key);
+              return;
+            }
             await Navigator.of(context).push(
               MaterialPageRoute(
                 builder: (_) => MangaDetailScreen(

@@ -3,12 +3,14 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 
+import 'engine/webview_fetcher.dart';
 import 'screens/dashboard_screen.dart';
 import 'screens/library_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/sources_screen.dart';
 import 'services/api_client.dart';
 import 'services/app_logger.dart';
+import 'services/backup_service.dart';
 import 'services/local_db.dart';
 import 'services/notification_service.dart';
 
@@ -50,6 +52,7 @@ class KomikReaderApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Koma',
+      navigatorKey: WebViewFetcher.navigatorKey,
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         brightness: Brightness.dark,
@@ -69,8 +72,9 @@ class HomeShell extends StatefulWidget {
   State<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends State<HomeShell> {
+class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   int _index = 0;
+  Timer? _autoBackupTimer;
 
   final List<Widget> _pages = const [
     DashboardScreen(),
@@ -78,6 +82,31 @@ class _HomeShellState extends State<HomeShell> {
     SourcesScreen(),
     SettingsScreen(),
   ];
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(BackupService.instance.checkAndRunAutoBackup());
+    _autoBackupTimer = Timer.periodic(
+      const Duration(minutes: 30),
+      (_) => unawaited(BackupService.instance.checkAndRunAutoBackup()),
+    );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(BackupService.instance.checkAndRunAutoBackup());
+    }
+  }
+
+  @override
+  void dispose() {
+    _autoBackupTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {

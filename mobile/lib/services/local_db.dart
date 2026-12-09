@@ -121,6 +121,7 @@ class LocalDb {
   }
 
   Future<void> upsertBookmark(BookmarkItem item) async {
+    if (await isSourceIncognito(item.sourceId)) return;
     final database = await db;
     if (database == null) return;
     await database.insert(
@@ -164,6 +165,7 @@ class LocalDb {
   }
 
   Future<void> saveHistory(HistoryItem item) async {
+    if (await isSourceIncognito(item.sourceId)) return;
     final database = await db;
     if (database == null) return;
     await database.insert(
@@ -196,6 +198,65 @@ class LocalDb {
     return rows.map((r) => r['chapter_id'] as String).toSet();
   }
 
+  Future<void> markChapterRead(
+    String sourceId,
+    String mangaId,
+    String chapterId,
+  ) async {
+    if (await isSourceIncognito(sourceId)) return;
+    final database = await db;
+    if (database == null) return;
+    await database.insert(
+      'read_chapters',
+      {
+        'source_id': sourceId,
+        'manga_id': mangaId,
+        'chapter_id': chapterId,
+        'read_at': DateTime.now().millisecondsSinceEpoch,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> markChaptersRead(
+    String sourceId,
+    String mangaId,
+    List<String> chapterIds,
+  ) async {
+    if (chapterIds.isEmpty || await isSourceIncognito(sourceId)) return;
+    final database = await db;
+    if (database == null) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final batch = database.batch();
+    for (final id in chapterIds) {
+      batch.insert(
+        'read_chapters',
+        {
+          'source_id': sourceId,
+          'manga_id': mangaId,
+          'chapter_id': id,
+          'read_at': now,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  Future<void> markChapterUnread(
+    String sourceId,
+    String mangaId,
+    String chapterId,
+  ) async {
+    final database = await db;
+    if (database == null) return;
+    await database.delete(
+      'read_chapters',
+      where: 'source_id = ? AND manga_id = ? AND chapter_id = ?',
+      whereArgs: [sourceId, mangaId, chapterId],
+    );
+  }
+
   Future<void> removeHistory(String sourceId, String mangaId) async {
     final database = await db;
     if (database == null) return;
@@ -215,6 +276,29 @@ class LocalDb {
   }
 
   // --- Settings ---
+  Future<Set<String>> getIncognitoSources() async {
+    final raw = await getSetting('incognito_sources', '');
+    return raw
+        .split(',')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toSet();
+  }
+
+  Future<bool> isSourceIncognito(String sourceId) async {
+    final set = await getIncognitoSources();
+    return set.contains(sourceId);
+  }
+
+  Future<void> setSourceIncognito(String sourceId, bool enabled) async {
+    final set = await getIncognitoSources();
+    if (enabled) {
+      set.add(sourceId);
+    } else {
+      set.remove(sourceId);
+    }
+    await setSetting('incognito_sources', set.join(','));
+  }
   Future<String> getSetting(String key, String fallback) async {
     final database = await db;
     if (database == null) return _fallbackSettings[key] ?? fallback;
@@ -315,5 +399,95 @@ class LocalDb {
       where: 'id = ?',
       whereArgs: [id],
     );
+  }
+
+  // --- Backup & Restore ---
+  static const Set<String> _localOnlySettingKeys = {
+    'backup_folder_uri',
+    'backup_folder_name',
+    'last_backup_at',
+  };
+
+  /// Exports library, history, read chapters, custom sources, and settings.
+  Future<Map<String, dynamic>> exportBackupData() async {
+    final database = await db;
+    if (database == null) {
+      return {
+        'version': 1,
+        'exported_at': DateTime.now().toUtc().toIso8601String(),
+        'bookmarks': <Map<String, dynamic>>[],
+        'history': <Map<String, dynamic>>[],
+        'read_chapters': <Map<String, dynamic>>[],
+        'custom_sources': <Map<String, dynamic>>[],
+        'settings': <Map<String, dynamic>>[],
+      };
+    }
+
+    final bookmarks = await database.query('bookmarks');
+    final history = await database.query('history');
+    final readChapters = await database.query('read_chapters');
+    final customSources = await database.query('custom_sources');
+    final allSettings = await database.query('settings');
+    final settings = allSettings
+        .where((row) => !_localOnlySettingKeys.contains(row['key']))
+        .toList();
+
+    return {
+      'version': 1,
+      'exported_at': DateTime.now().toUtc().toIso8601String(),
+      'bookmarks': bookmarks,
+      'history': history,
+      'read_chapters': readChapters,
+      'custom_sources': customSources,
+      'settings': settings,
+    };
+  }
+
+  /// Restores library, history, read chapters, custom sources, and settings.
+  Future<Map<String, int>> importBackupData(Map<String, dynamic> data) async {
+    final database = await db;
+    if (database == null) {
+      return {'bookmarks': 0, 'history': 0, 'read_chapters': 0, 'custom_sources': 0};
+    }
+
+    List<Map<String, dynamic>> asRows(String key) {
+      final raw = data[key];
+      if (raw is! List) return const [];
+      return raw.whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList();
+    }
+
+    final bookmarks = asRows('bookmarks');
+    final history = asRows('history');
+    final readChapters = asRows('read_chapters');
+    final customSources = asRows('custom_sources');
+    final settings = asRows('settings')
+        .where((row) => !_localOnlySettingKeys.contains(row['key']))
+        .toList();
+
+    await database.transaction((txn) async {
+      for (final row in bookmarks) {
+        await txn.insert('bookmarks', row, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+      for (final row in history) {
+        await txn.insert('history', row, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+      for (final row in readChapters) {
+        await txn.insert('read_chapters', row, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+      for (final row in customSources) {
+        await txn.insert('custom_sources', row, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+      for (final row in settings) {
+        await txn.insert('settings', row, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+    });
+
+    libraryRevision.value++;
+    return {
+      'bookmarks': bookmarks.length,
+      'history': history.length,
+      'read_chapters': readChapters.length,
+      'custom_sources': customSources.length,
+    };
   }
 }

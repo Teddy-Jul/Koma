@@ -60,6 +60,11 @@ class ApiClient {
         const {'User-Agent': 'KomaReader/1.0'};
   }
 
+  void clearCacheForSource(String sourceId) {
+    _listCache.removeWhere((k, _) => k.startsWith('list:$sourceId:'));
+    SourceRegistry.instance.breaker.recordSuccess(sourceId);
+  }
+
   Future<List<SourceStatusInfo>> getSources() async {
     await SourceRegistry.instance.init();
     return SourceRegistry.instance.listInfos();
@@ -153,6 +158,7 @@ class ApiClient {
     String query = '',
     int page = 1,
     List<String> langs = const ['id', 'en'],
+    Set<String>? allowedSources,
     bool compare = true,
   }) async {
     await SourceRegistry.instance.init();
@@ -197,8 +203,13 @@ class ApiClient {
     // Combined mode across all enabled sources matching the user's languages.
     // Keep source order deterministic so refreshing does not shuffle results
     // based on which website responds fastest.
-    final sources = registry.enabledForLangs(langs)
-      ..sort((a, b) => a.info.id.compareTo(b.info.id));
+    final sources = (registry.enabledForLangs(langs)
+          ..sort((a, b) => a.info.id.compareTo(b.info.id)))
+        .where((s) =>
+            allowedSources == null ||
+            allowedSources.isEmpty ||
+            allowedSources.contains(s.info.id))
+        .toList();
     final perSource = List<List<MangaSummary>>.filled(sources.length, const []);
     final warnings = <String>[];
 

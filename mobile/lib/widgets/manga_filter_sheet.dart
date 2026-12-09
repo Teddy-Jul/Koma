@@ -5,8 +5,9 @@ import '../models/manga.dart';
 
 /// Shared filter and sort state for manga lists (Dashboard and per-source browse).
 class MangaFilterState {
-  final Set<String> includedGenres;
-  final Set<String> excludedGenres;
+  Set<String>? _includedGenres;
+  Set<String>? _excludedGenres;
+  Set<String>? _selectedSources;
   bool genreMatchAll;
   RangeValues chapterRange;
   String typeFilter;
@@ -15,12 +16,18 @@ class MangaFilterState {
   MangaFilterState({
     Set<String>? includedGenres,
     Set<String>? excludedGenres,
+    Set<String>? selectedSources,
     this.genreMatchAll = false,
     this.chapterRange = const RangeValues(0, 1000),
     this.typeFilter = 'All',
     this.sortBy = 'Default',
-  })  : includedGenres = includedGenres ?? {},
-        excludedGenres = excludedGenres ?? {};
+  })  : _includedGenres = includedGenres ?? {},
+        _excludedGenres = excludedGenres ?? {},
+        _selectedSources = selectedSources ?? {};
+
+  Set<String> get includedGenres => _includedGenres ??= {};
+  Set<String> get excludedGenres => _excludedGenres ??= {};
+  Set<String> get selectedSources => _selectedSources ??= {};
 
   bool get isActive =>
       typeFilter != 'All' ||
@@ -28,7 +35,8 @@ class MangaFilterState {
       chapterRange.start > 0 ||
       chapterRange.end < 1000 ||
       includedGenres.isNotEmpty ||
-      excludedGenres.isNotEmpty;
+      excludedGenres.isNotEmpty ||
+      selectedSources.isNotEmpty;
 
   void reset() {
     typeFilter = 'All';
@@ -36,6 +44,7 @@ class MangaFilterState {
     chapterRange = const RangeValues(0, 1000);
     includedGenres.clear();
     excludedGenres.clear();
+    selectedSources.clear();
     genreMatchAll = false;
   }
 }
@@ -106,6 +115,8 @@ void showMangaFilterSheet({
   required List<MangaSummary> items,
   required MangaFilterState filter,
   required VoidCallback onChanged,
+  List<SourceStatusInfo> availableSources = const [],
+  VoidCallback? onSourcesChanged,
 }) {
   String genreQuery = '';
   final sheetCtrl = DraggableScrollableController();
@@ -161,14 +172,59 @@ void showMangaFilterSheet({
                     ),
                     TextButton(
                       onPressed: () {
+                        final hadSources = filter.selectedSources.isNotEmpty;
                         filter.reset();
                         onChanged();
+                        if (hadSources) onSourcesChanged?.call();
                         setModalState(() {});
                       },
                       child: const Text('Reset'),
                     ),
                   ],
                 ),
+                if (availableSources.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Websites shown in Dashboard',
+                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      FilterChip(
+                        label: const Text('All'),
+                        selected: filter.selectedSources.isEmpty,
+                        onSelected: (_) {
+                          filter.selectedSources.clear();
+                          onChanged();
+                          onSourcesChanged?.call();
+                          setModalState(() {});
+                        },
+                      ),
+                      ...availableSources.map((src) {
+                        final selected =
+                            filter.selectedSources.contains(src.id);
+                        return FilterChip(
+                          label: Text(src.name),
+                          selected: selected,
+                          onSelected: (val) {
+                            if (val) {
+                              filter.selectedSources.add(src.id);
+                            } else {
+                              filter.selectedSources.remove(src.id);
+                            }
+                            onChanged();
+                            onSourcesChanged?.call();
+                            setModalState(() {});
+                          },
+                        );
+                      }),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 const SizedBox(height: 6),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,

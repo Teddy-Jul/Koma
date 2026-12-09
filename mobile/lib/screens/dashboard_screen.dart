@@ -17,18 +17,22 @@ class DashboardScreen extends StatefulWidget {
 
 class _DashboardScreenState extends State<DashboardScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
+  final ScrollController _scrollCtrl = ScrollController();
   List<SourceStatusInfo> _sources = [];
   List<MangaSummary> _items = [];
   List<String> _warnings = [];
   List<String> _selectedLangs = ['id', 'en'];
   final MangaFilterState _filter = MangaFilterState();
-  String _selectedSource = 'all';
+  int _page = 1;
   bool _loading = true;
+  bool _loadingMore = false;
+  bool _hasMore = true;
   String? _error;
 
   @override
   void initState() {
     super.initState();
+    _scrollCtrl.addListener(_onScroll);
     _initAndLoad();
     ApiClient.instance.sourcesRevision.addListener(_onSourcesChanged);
   }
@@ -36,8 +40,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
   @override
   void dispose() {
     ApiClient.instance.sourcesRevision.removeListener(_onSourcesChanged);
+    _scrollCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scrollCtrl.hasClients) return;
+    final pos = _scrollCtrl.position;
+    if (pos.pixels >= pos.maxScrollExtent - 400 &&
+        !_loading &&
+        !_loadingMore &&
+        _hasMore) {
+      _loadMoreManga();
+    }
   }
 
   void _onSourcesChanged() {
@@ -51,6 +67,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
         .map((s) => s.trim())
         .where((s) => s.isNotEmpty)
         .toList();
+    final savedSources =
+        await LocalDb.instance.getSetting('dashboard_sources', '');
+    _filter.selectedSources
+      ..clear()
+      ..addAll(savedSources
+          .split(',')
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty));
     await _loadSources();
     await _loadManga();
   }
@@ -61,10 +85,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
       if (mounted) {
         setState(() {
           _sources = list;
-          if (_selectedSource != 'all' &&
-              !_sources.any((s) => s.id == _selectedSource)) {
-            _selectedSource = 'all';
-          }
+          final validIds = _sources.map((s) => s.id).toSet();
+          _filter.selectedSources.removeWhere((id) => !validIds.contains(id));
         });
       }
     } catch (e) {
@@ -89,13 +111,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
       setState(() {
         _loading = true;
         _error = null;
+        _page = 1;
+        _hasMore = true;
       });
     }
     try {
       final result = await ApiClient.instance.getMangaList(
-        source: _selectedSource,
+        source: 'all',
         query: _searchCtrl.text,
         langs: _selectedLangs,
+        allowedSources: _filter.selectedSources,
+        page: 1,
         compare: true,
       );
       if (mounted) {
@@ -103,6 +129,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           _items = result.items;
           _warnings = result.warnings;
           _loading = false;
+          _hasMore = result.items.isNotEmpty;
         });
       }
     } catch (e) {
@@ -111,6 +138,40 @@ class _DashboardScreenState extends State<DashboardScreen> {
           _error = e.toString();
           _loading = false;
         });
+      }
+    }
+  }
+
+  Future<void> _loadMoreManga() async {
+    if (_sources.isEmpty || _loadingMore || !_hasMore) return;
+    setState(() => _loadingMore = true);
+    final nextPage = _page + 1;
+    try {
+      final result = await ApiClient.instance.getMangaList(
+        source: 'all',
+        query: _searchCtrl.text,
+        langs: _selectedLangs,
+        allowedSources: _filter.selectedSources,
+        page: nextPage,
+        compare: true,
+      );
+      if (!mounted) return;
+      final existingKeys = _items
+          .map((m) => '${m.sourceId}:${m.id}:${m.title.toLowerCase()}')
+          .toSet();
+      final fresh = result.items
+          .where((m) =>
+              existingKeys.add('${m.sourceId}:${m.id}:${m.title.toLowerCase()}'))
+          .toList();
+      setState(() {
+        _page = nextPage;
+        _items = [..._items, ...fresh];
+        _loadingMore = false;
+        if (fresh.isEmpty) _hasMore = false;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() => _loadingMore = false);
       }
     }
   }
@@ -132,7 +193,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
       context: context,
       items: _items,
       filter: _filter,
+      availableSources: _sources,
       onChanged: () => setState(() {}),
+      onSourcesChanged: () async {
+        await LocalDb.instance.setSetting(
+          'dashboard_sources',
+          _filter.selectedSources.join(','),
+        );
+        await _loadManga();
+      },
     );
   }
 
@@ -175,9 +244,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
               textInputAction: TextInputAction.search,
               onSubmitted: (_) => _loadManga(),
               decoration: InputDecoration(
-                hintText: _selectedSource == 'all'
+                hintText: _filter.selectedSources.isEmpty
                     ? 'Search & compare across all sites...'
-                    : 'Search on $_selectedSource...',
+                    : 'Search across ${_filter.selectedSources.length} selected site(s)...',
                 prefixIcon: const Icon(Icons.search),
                 suffixIcon: _searchCtrl.text.isNotEmpty
                     ? IconButton(
@@ -197,41 +266,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ),
             ),
           ),
-          if (_sources.isNotEmpty)
-            SizedBox(
-              height: 44,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      label: const Text('All (Best Match)'),
-                      selected: _selectedSource == 'all',
-                      onSelected: (_) {
-                        setState(() => _selectedSource = 'all');
-                        _loadManga();
-                      },
-                    ),
-                  ),
-                  ..._sources.map((src) {
-                    final paused = src.pausedReason != null;
-                    return Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        label: Text(paused ? '${src.name} (Paused)' : src.name),
-                        selected: _selectedSource == src.id,
-                        onSelected: (_) {
-                          setState(() => _selectedSource = src.id);
-                          _loadManga();
-                        },
-                      ),
-                    );
-                  }),
-                ],
-              ),
-            ),
           if (_warnings.isNotEmpty)
             Container(
               width: double.infinity,
@@ -328,35 +362,51 @@ class _DashboardScreenState extends State<DashboardScreen> {
       );
     }
 
-    return GridView.builder(
-      padding: const EdgeInsets.all(12),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
-        childAspectRatio: 0.62,
-        crossAxisSpacing: 10,
-        mainAxisSpacing: 10,
-      ),
-      itemCount: visible.length,
-      itemBuilder: (context, index) {
-        final item = visible[index];
-        return _MangaCard(
-          item: item,
-          onTap: () {
-            Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => MangaDetailScreen(
-                  sourceId: item.sourceId,
-                  mangaId: item.id,
-                  initialTitle: item.title,
-                  initialCover: item.coverUrl,
-                  alternatives: item.alternatives,
-                  langs: _selectedLangs,
-                ),
-              ),
-            );
-          },
-        );
-      },
+    return Column(
+      children: [
+        Expanded(
+          child: GridView.builder(
+            controller: _scrollCtrl,
+            padding: const EdgeInsets.all(12),
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 2,
+              childAspectRatio: 0.62,
+              crossAxisSpacing: 10,
+              mainAxisSpacing: 10,
+            ),
+            itemCount: visible.length,
+            itemBuilder: (context, index) {
+              final item = visible[index];
+              return _MangaCard(
+                item: item,
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => MangaDetailScreen(
+                        sourceId: item.sourceId,
+                        mangaId: item.id,
+                        initialTitle: item.title,
+                        initialCover: item.coverUrl,
+                        alternatives: item.alternatives,
+                        langs: _selectedLangs,
+                      ),
+                    ),
+                  );
+                },
+              );
+            },
+          ),
+        ),
+        if (_loadingMore)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 10),
+            child: SizedBox(
+              width: 22,
+              height: 22,
+              child: CircularProgressIndicator(strokeWidth: 2.2),
+            ),
+          ),
+      ],
     );
   }
 }

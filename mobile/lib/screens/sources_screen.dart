@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 
 import '../models/manga.dart';
 import '../services/api_client.dart';
+import '../services/local_db.dart';
 import 'source_browse_screen.dart';
+import 'webview_screen.dart';
 
 class SourcesScreen extends StatefulWidget {
   const SourcesScreen({super.key});
@@ -17,6 +19,7 @@ class _SourcesScreenState extends State<SourcesScreen>
   final TextEditingController _searchCtrl = TextEditingController();
   List<SourceStatusInfo> _installed = [];
   List<CatalogSourceItem> _catalog = [];
+  Set<String> _incognitoIds = {};
   String _catalogLangFilter = 'ALL';
   String _query = '';
   bool _loading = true;
@@ -45,11 +48,13 @@ class _SourcesScreenState extends State<SourcesScreen>
       final results = await Future.wait([
         ApiClient.instance.getSources(),
         ApiClient.instance.getCatalog(refresh: refreshRepo),
+        LocalDb.instance.getIncognitoSources(),
       ]);
       if (mounted) {
         setState(() {
           _installed = results[0] as List<SourceStatusInfo>;
           _catalog = results[1] as List<CatalogSourceItem>;
+          _incognitoIds = results[2] as Set<String>;
           _loading = false;
         });
       }
@@ -109,68 +114,40 @@ class _SourcesScreenState extends State<SourcesScreen>
   Future<void> _showAddUrlDialog() async {
     final urlCtrl = TextEditingController();
     final nameCtrl = TextEditingController();
-    String selectedLang = 'auto';
 
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) => AlertDialog(
-          title: const Text('Add Website by URL'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: urlCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Website URL',
-                  hintText: 'https://example.com',
-                ),
+      builder: (ctx) => AlertDialog(
+        title: const Text('Add Website by URL'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: urlCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Website URL',
+                hintText: 'https://example.com',
               ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: nameCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Display Name (optional)',
-                ),
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  const Text('Language: '),
-                  ChoiceChip(
-                    label: const Text('Auto'),
-                    selected: selectedLang == 'auto',
-                    onSelected: (_) =>
-                        setModalState(() => selectedLang = 'auto'),
-                  ),
-                  ChoiceChip(
-                    label: const Text('ID'),
-                    selected: selectedLang == 'id',
-                    onSelected: (_) => setModalState(() => selectedLang = 'id'),
-                  ),
-                  ChoiceChip(
-                    label: const Text('EN'),
-                    selected: selectedLang == 'en',
-                    onSelected: (_) => setModalState(() => selectedLang = 'en'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Cancel'),
             ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Add'),
+            const SizedBox(height: 10),
+            TextField(
+              controller: nameCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Display Name (optional)',
+              ),
             ),
           ],
         ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Add'),
+          ),
+        ],
       ),
     );
 
@@ -180,7 +157,6 @@ class _SourcesScreenState extends State<SourcesScreen>
       await ApiClient.instance.addCustomUrl(
         url: urlCtrl.text.trim(),
         name: nameCtrl.text.trim(),
-        langs: selectedLang == 'auto' ? null : [selectedLang],
       );
       await _load();
       if (mounted) {
@@ -330,37 +306,116 @@ class _SourcesScreenState extends State<SourcesScreen>
         itemBuilder: (context, idx) {
           final src = list[idx];
           final paused = src.pausedReason != null;
+          final incognito = _incognitoIds.contains(src.id);
           return Card(
             child: ListTile(
               title: Text(src.name),
               subtitle: Text(
                 paused
                     ? 'Paused (Safety): ${src.pausedReason}'
-                    : '${src.langs.join(', ').toUpperCase()} • ${src.baseUrl}',
+                    : '${incognito ? 'INCOGNITO • ' : ''}${src.langs.join(', ').toUpperCase()} • ${src.baseUrl}',
               ),
               leading: Icon(
-                paused ? Icons.warning_amber : Icons.public,
-                color: paused ? Colors.orange : Colors.tealAccent,
+                paused
+                    ? Icons.warning_amber
+                    : (incognito ? Icons.visibility_off : Icons.public),
+                color: paused
+                    ? Colors.orange
+                    : (incognito ? Colors.purpleAccent : Colors.tealAccent),
               ),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   IconButton(
-                    icon: const Icon(Icons.delete_outline),
+                    icon: const Icon(Icons.public),
+                    tooltip: 'Open in WebView',
                     onPressed: () async {
-                      await ApiClient.instance.removeSource(src.id);
+                      await Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => WebViewScreen(
+                            url: src.baseUrl,
+                            title: src.name,
+                          ),
+                        ),
+                      );
+                      ApiClient.instance.clearCacheForSource(src.id);
                       await _load();
                     },
                   ),
                   const Icon(Icons.chevron_right),
                 ],
               ),
-              onTap: () {
-                Navigator.of(context).push(
+              onTap: () async {
+                await Navigator.of(context).push(
                   MaterialPageRoute(
                     builder: (_) => SourceBrowseScreen(source: src),
                   ),
                 );
+                await _load();
+              },
+              onLongPress: () async {
+                final action = await showModalBottomSheet<String>(
+                  context: context,
+                  builder: (ctx) => SafeArea(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ListTile(
+                          leading: Icon(
+                            incognito
+                                ? Icons.visibility
+                                : Icons.visibility_off,
+                            color: Colors.purpleAccent,
+                          ),
+                          title: Text(
+                            incognito
+                                ? 'Disable Incognito Mode'
+                                : 'Enable Incognito Mode',
+                          ),
+                          subtitle: const Text(
+                            'Do not save bookmarks or history for this source',
+                          ),
+                          onTap: () => Navigator.of(ctx).pop('incognito'),
+                        ),
+                        ListTile(
+                          leading: const Icon(
+                            Icons.delete_outline,
+                            color: Colors.redAccent,
+                          ),
+                          title: const Text('Remove Source'),
+                          onTap: () => Navigator.of(ctx).pop('remove'),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+                if (action == 'incognito') {
+                  await LocalDb.instance.setSourceIncognito(src.id, !incognito);
+                  await _load();
+                } else if (action == 'remove' && mounted) {
+                  final confirmed = await showDialog<bool>(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      title: const Text('Remove Source?'),
+                      content:
+                          Text('Remove ${src.name} from installed sources?'),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.of(ctx).pop(false),
+                          child: const Text('Cancel'),
+                        ),
+                        FilledButton(
+                          onPressed: () => Navigator.of(ctx).pop(true),
+                          child: const Text('Remove'),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (confirmed == true) {
+                    await ApiClient.instance.removeSource(src.id);
+                    await _load();
+                  }
+                }
               },
             ),
           );

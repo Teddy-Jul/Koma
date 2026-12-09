@@ -36,6 +36,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
   bool _loading = true;
   bool _showOverlay = true;
   bool _verticalMode = true;
+  bool _advancingChapter = false;
+  String? _preloadedChapterId;
   String? _error;
 
   @override
@@ -81,6 +83,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         setState(() {
           _pages = data;
           _loading = false;
+          _advancingChapter = false;
         });
       }
     } catch (e) {
@@ -88,13 +91,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
         setState(() {
           _error = e.toString();
           _loading = false;
+          _advancingChapter = false;
         });
       }
     }
   }
 
-  void _goRelativeChapter(int delta) {
-    // Sort ascending by numeric chapter so delta = -1 is Prev and +1 is Next
+  ChapterSummary? _adjacentChapter(int delta) {
     final sorted = List<ChapterSummary>.from(widget.allChapters)
       ..sort((a, b) {
         final na = double.tryParse(a.number) ?? 0.0;
@@ -102,10 +105,32 @@ class _ReaderScreenState extends State<ReaderScreen> {
         return na.compareTo(nb);
       });
     final idx = sorted.indexWhere((c) => c.id == _currentChapter.id);
-    if (idx == -1) return;
+    if (idx == -1) return null;
     final targetIdx = idx + delta;
-    if (targetIdx < 0 || targetIdx >= sorted.length) return;
-    setState(() => _currentChapter = sorted[targetIdx]);
+    if (targetIdx < 0 || targetIdx >= sorted.length) return null;
+    return sorted[targetIdx];
+  }
+
+  void _preloadNextChapter() {
+    final nextCh = _adjacentChapter(1);
+    if (nextCh == null || _preloadedChapterId == nextCh.id) return;
+    _preloadedChapterId = nextCh.id;
+    ApiClient.instance
+        .getChapterPages(
+          sourceId: widget.sourceId,
+          chapterId: nextCh.id,
+          mangaId: widget.mangaId,
+        )
+        .ignore();
+  }
+
+  void _goRelativeChapter(int delta) {
+    final target = _adjacentChapter(delta);
+    if (target == null) return;
+    setState(() {
+      _currentChapter = target;
+      _advancingChapter = true;
+    });
     if (_scrollCtrl.hasClients) _scrollCtrl.jumpTo(0);
     _loadPages();
   }
@@ -146,6 +171,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.refresh, color: Colors.white),
+                        tooltip: 'Refresh Chapter',
+                        onPressed: _loadPages,
                       ),
                       IconButton(
                         icon: Icon(
@@ -248,33 +278,81 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final headers = ApiClient.instance.imageHeadersFor(widget.sourceId);
 
     if (_verticalMode) {
-      return Scrollbar(
-        controller: _scrollCtrl,
-        thumbVisibility: true,
-        interactive: true,
-        thickness: 8,
-        radius: const Radius.circular(8),
-        child: ListView.builder(
-          controller: _scrollCtrl,
-          itemCount: pages.length,
-          itemBuilder: (context, index) {
-            return CachedNetworkImage(
-              imageUrl: pages[index],
-              httpHeaders: headers,
-              fit: BoxFit.fitWidth,
-              placeholder: (_, __) => const SizedBox(
-                height: 360,
-                child: Center(child: CircularProgressIndicator()),
-              ),
-              errorWidget: (_, __, ___) => const SizedBox(
-                height: 200,
-                child: Center(
-                  child: Icon(Icons.broken_image, color: Colors.white54),
-                ),
-              ),
-            );
-          },
+      final nextCh = _adjacentChapter(1);
+      return NotificationListener<ScrollNotification>(
+        onNotification: (notification) {
+          final metrics = notification.metrics;
+          if (metrics.maxScrollExtent > 0 &&
+              metrics.pixels >= metrics.maxScrollExtent * 0.75) {
+            _preloadNextChapter();
+          }
+          if (notification is OverscrollNotification &&
+              notification.overscroll > 28 &&
+              metrics.pixels >= metrics.maxScrollExtent - 4 &&
+              nextCh != null &&
+              !_advancingChapter &&
+              !_loading) {
+            _goRelativeChapter(1);
+          }
+          return false;
+        },
+        child: InteractiveViewer(
+          minScale: 1.0,
+          maxScale: 3.5,
+          child: Scrollbar(
+            controller: _scrollCtrl,
+            thumbVisibility: true,
+            interactive: true,
+            thickness: 8,
+            radius: const Radius.circular(8),
+            child: ListView.builder(
+            controller: _scrollCtrl,
+            physics: const ClampingScrollPhysics(),
+            itemCount: pages.length + 1,
+            itemBuilder: (context, index) {
+              if (index == pages.length) {
+                return Container(
+                  padding: const EdgeInsets.fromLTRB(20, 28, 20, 88),
+                  color: Colors.black,
+                  child: Column(
+                    children: [
+                      Text(
+                        'End of Chapter ${_currentChapter.number}',
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      if (nextCh != null)
+                        FilledButton.icon(
+                          onPressed: () => _goRelativeChapter(1),
+                          icon: const Icon(Icons.arrow_downward),
+                          label: Text(
+                            'Scroll down or tap for Chapter ${nextCh.number}',
+                          ),
+                        )
+                      else
+                        const Text(
+                          'You are on the latest chapter.',
+                          style: TextStyle(color: Colors.white54, fontSize: 12),
+                        ),
+                    ],
+                  ),
+                );
+              }
+              return _ChapterPanelImage(
+                url: pages[index],
+                headers: headers,
+                panelNumber: index + 1,
+                fit: BoxFit.fitWidth,
+                vertical: true,
+              );
+            },
+          ),
         ),
+      ),
       );
     }
 
@@ -282,18 +360,102 @@ class _ReaderScreenState extends State<ReaderScreen> {
       itemCount: pages.length,
       itemBuilder: (context, index) {
         return InteractiveViewer(
+          minScale: 1.0,
+          maxScale: 3.5,
           child: Center(
-            child: CachedNetworkImage(
-              imageUrl: pages[index],
-              httpHeaders: headers,
+            child: _ChapterPanelImage(
+              url: pages[index],
+              headers: headers,
+              panelNumber: index + 1,
               fit: BoxFit.contain,
-              placeholder: (_, __) => const CircularProgressIndicator(),
-              errorWidget: (_, __, ___) =>
-                  const Icon(Icons.broken_image, color: Colors.white54),
+              vertical: false,
             ),
           ),
         );
       },
+    );
+  }
+}
+
+class _ChapterPanelImage extends StatefulWidget {
+  final String url;
+  final Map<String, String> headers;
+  final int panelNumber;
+  final BoxFit fit;
+  final bool vertical;
+
+  const _ChapterPanelImage({
+    required this.url,
+    required this.headers,
+    required this.panelNumber,
+    required this.fit,
+    required this.vertical,
+  });
+
+  @override
+  State<_ChapterPanelImage> createState() => _ChapterPanelImageState();
+}
+
+class _ChapterPanelImageState extends State<_ChapterPanelImage> {
+  int _retryCount = 0;
+
+  Future<void> _retry() async {
+    await CachedNetworkImage.evictFromCache(widget.url);
+    if (mounted) {
+      setState(() => _retryCount++);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return CachedNetworkImage(
+      key: ValueKey('${widget.url}#$_retryCount'),
+      imageUrl: widget.url,
+      httpHeaders: widget.headers,
+      fit: widget.fit,
+      placeholder: (_, __) => SizedBox(
+        height: widget.vertical ? 360 : 240,
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CircularProgressIndicator(),
+              const SizedBox(height: 8),
+              Text(
+                'Loading Panel ${widget.panelNumber}...',
+                style: const TextStyle(color: Colors.white54, fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+      ),
+      errorWidget: (_, __, ___) => Container(
+        height: widget.vertical ? 260 : 240,
+        width: double.infinity,
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        padding: const EdgeInsets.all(16),
+        color: Colors.grey.shade900,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(Icons.broken_image, color: Colors.white54, size: 36),
+            const SizedBox(height: 8),
+            Text(
+              'Panel ${widget.panelNumber} failed to load',
+              style: const TextStyle(
+                color: Colors.white70,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 10),
+            FilledButton.icon(
+              onPressed: _retry,
+              icon: const Icon(Icons.refresh, size: 18),
+              label: const Text('Retry'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
