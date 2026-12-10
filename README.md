@@ -19,8 +19,6 @@ Scan this QR code with your Android phone to directly download the latest `.apk`
 - **Direct APK Download:** [Koma.apk](https://github.com/Teddy-Jul/Koma/releases/latest/download/Koma.apk)
 - **All Releases:** [github.com/Teddy-Jul/Koma/releases/latest](https://github.com/Teddy-Jul/Koma/releases/latest)
 
-> **Note:** To publish an APK for the QR code, build it with `flutter build apk --release` inside `mobile/` and upload `Koma.apk` as `Koma.apk` to a GitHub Release.
-
 ---
 
 ## Key Features
