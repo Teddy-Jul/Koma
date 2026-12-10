@@ -4,7 +4,7 @@
 
 <h1 align="center">Koma</h1>
 
-A fast, lightweight, **100% standalone Android manga reader** built with **Flutter**, featuring a unified multi-source dashboard, spoken-language filtering, cross-source chapter comparison, and bookmark update notifications.
+A fast, lightweight, **100% standalone Android manga reader** built with **Flutter**, featuring a unified multi-source dashboard, language filtering, cross-source chapter comparison, and bookmark update notifications.
 
 ---
 
@@ -19,22 +19,23 @@ Scan this QR code with your Android phone to directly download the latest `.apk`
 - **Direct APK Download:** [Koma.apk](https://github.com/Teddy-Jul/Koma/releases/latest/download/Koma.apk)
 - **All Releases:** [github.com/Teddy-Jul/Koma/releases/latest](https://github.com/Teddy-Jul/Koma/releases/latest)
 
-> **Note:** To publish an APK for the QR code, build it with `flutter build apk --release` inside `mobile/` and upload `Koma.apk` to a GitHub Release.
+> **Note:** To publish an APK for the QR code, build it with `flutter build apk --release` inside `mobile/` and upload `Koma.apk` as `Koma.apk` to a GitHub Release.
 
 ---
 
 ## Key Features
 
-- **Unified Main Dashboard:** Combines latest updates and search results from all enabled manga websites in one place—no more opening one extension at a time.
-- **Cross-Source Chapter Comparison:** Automatically groups matching titles across sites and surfaces the website with the **most/latest chapters** first (e.g., if *Komiku* has Ch. 50 and *KeiKomik* has Ch. 60, *KeiKomik* is shown first), while letting you switch sources on the detail screen.
-- **Language Filtering (`ID` / `EN`):** Filter out sources and chapters in languages you don't speak.
-- **Per-Website Browsing & Downloadable Sources:** Browse/search any individual site directly, install presets from the built-in catalog (*MangaDex*, *Komiku*, *Komiku.org*, *KeiKomik*, *Kiryuu*, *WestManga*), or **Add by URL** with automatic layout detection.
-- **Bookmarks, History & Update Notifications:** Saved locally in SQLite (`sqflite`) with native Android notifications when bookmarked manga get new chapters.
-- **Mobile Reader:** Smooth vertical webtoon scroll mode and horizontal paged mode with tap-to-toggle controls.
+- **Unified Main Dashboard:** Combines latest updates and search results from all enabled manga websites in one place with infinite scroll pagination and an Apply-button filter sheet (websites, genres, chapter range, type, and sort).
+- **Cross-Source Chapter Comparison:** Automatically groups matching titles across sites and surfaces the website with the **most/latest chapters** first, while letting you switch alternative sources on the detail screen.
+- **Universal "Add by URL" Engine:** Add any manga website by URL with automatic layout detection (`restApi`, `htmxArchive`, `mangaStream`, `madara`, `inertia`, `generic`), single-manga chapter-link site support, and an automatic WebView fallback + manual WebView session screen for JS-rendered or protected sites.
+- **Language Filtering (`ID` / `EN`):** Configure your spoken languages in **Settings -> Language** to filter Dashboard feeds, detail chapters, and update checks.
+- **Per-Website Browsing & Incognito Mode:** Browse or search any individual website directly, and toggle per-source **Incognito Mode** to skip saving history, bookmarks, or read state.
+- **Mobile Reader & Chapter Management:** Vertical webtoon scroll mode and horizontal paged mode (default configurable in Settings), pinch-to-zoom, 75% next-chapter preloading, seamless scroll-to-next chapter, per-panel retry, newest/oldest chapter sort, and long-press read/unread actions.
+- **Bookmarks, History & Folder Backup:** Saved locally in SQLite (`sqflite`) with Android bookmark update notifications, multi-select batch removal, and scheduled/manual folder backup & restore via Android Storage Access Framework (no broad storage permission required).
 - **Security & Crash-Proof Logging:**
-  - Never executes remote HTML/JavaScript on your phone (renders decoded raster images and plain text only).
-  - SSRF/local-IP URL blocking, MIME allowlist, image magic-byte signature validation, and a per-source **circuit breaker** that pauses failing/anomalous sites for 10 minutes.
-  - Global error guards + in-app **Settings → Logs** viewer (`ALL`, `ERROR`, `WARN`, `INFO`) so errors are logged instead of force-closing the app.
+  - Never executes remote HTML/JavaScript/SVG in the reader (renders decoded raster images and plain text only).
+  - SSRF/local/IPv6 URL blocking across HTTP and WebView navigation, MIME allowlist, image magic-byte validation, validated backup JSON imports, redacted logs, and a per-source **circuit breaker** that pauses failing sites for 10 minutes.
+  - Global error guards, **Settings -> Privacy & Cookies** (clear WebView and source cookies), and **Settings -> App Logs** (`ALL`, `ERROR`, `WARN`, `INFO`).
 
 ---
 
@@ -42,10 +43,11 @@ Scan this QR code with your Android phone to directly download the latest `.apk`
 
 ```text
 Koma/
-├── mobile/                 # Standalone Flutter Android app (Dart + SQLite + HTML scraper engine)
-│   ├── lib/engine/         # On-device scrapers, comparison, security & circuit breaker
-│   ├── lib/screens/        # Dashboard, Detail, Reader, Library, Sources, Settings & Logs
-│   └── lib/services/       # SQLite DB, Notifications, Crash-proof Logger
+├── mobile/                 # Standalone Flutter Android app (Dart + SQLite + unified scraper engine)
+│   ├── lib/engine/         # CustomSiteSource, comparison, WebView fallback, security & circuit breaker
+│   ├── lib/screens/        # Dashboard, Detail, Reader, Library, Sources, WebView, Settings & Logs
+│   ├── lib/services/       # SQLite DB, SAF BackupService, Notifications, Crash-proof Logger
+│   └── lib/widgets/        # Shared filter sheet
 ├── backend/                # Optional Rust (Axum) scraper & image proxy server
-└── docs/                   # Documentation assets (download QR code)
+└── docs/                   # Documentation assets (logo and download QR code)
 ```
