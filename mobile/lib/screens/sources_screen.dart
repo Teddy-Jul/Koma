@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../engine/custom_source.dart';
+import '../engine/manga_source.dart';
 import '../models/manga.dart';
 import '../services/api_client.dart';
 import '../services/local_db.dart';
@@ -122,6 +124,92 @@ class _SourcesScreenState extends State<SourcesScreen> {
     }
   }
 
+  Future<void> _showEditSourceDialog(SourceStatusInfo src) async {
+    await SourceRegistry.instance.init();
+    final registered = SourceRegistry.instance.get(src.id);
+    final latestPath = registered is CustomSiteSource
+        ? registered.config.selectors['latestPath']
+        : null;
+    final initialUrl = (latestPath != null && latestPath.isNotEmpty)
+        ? '${src.baseUrl}/$latestPath'
+        : src.baseUrl;
+
+    final urlCtrl = TextEditingController(text: initialUrl);
+    final nameCtrl = TextEditingController(text: src.name);
+    final langsCtrl = TextEditingController(text: src.langs.join(', '));
+    if (!mounted) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Edit Source'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: urlCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Website URL',
+                hintText: 'https://example.com',
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: nameCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Display Name',
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: langsCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Languages (e.g. id, en)',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || urlCtrl.text.trim().isEmpty) return;
+
+    final parsedLangs = langsCtrl.text
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .where((s) => s.isNotEmpty)
+        .toList();
+
+    try {
+      await ApiClient.instance.updateCustomUrl(
+        existingId: src.id,
+        url: urlCtrl.text.trim(),
+        name: nameCtrl.text.trim(),
+        langs: parsedLangs.isNotEmpty ? parsedLangs : null,
+      );
+      await _load();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Source updated!')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to update source: $e')),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final q = _query.trim().toLowerCase();
@@ -225,15 +313,11 @@ class _SourcesScreenState extends State<SourcesScreen> {
               subtitle: Text(
                 paused
                     ? 'Paused (Safety): ${src.pausedReason}'
-                    : '${incognito ? 'INCOGNITO • ' : ''}${src.langs.join(', ').toUpperCase()} • ${src.baseUrl}',
+                    : '${src.langs.join(', ').toUpperCase()} • ${src.baseUrl}',
               ),
               leading: Icon(
-                paused
-                    ? Icons.warning_amber
-                    : (incognito ? Icons.visibility_off : Icons.public),
-                color: paused
-                    ? Colors.orange
-                    : (incognito ? Colors.purpleAccent : Colors.tealAccent),
+                paused ? Icons.warning_amber : Icons.public,
+                color: paused ? Colors.orange : Colors.tealAccent,
               ),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -273,6 +357,14 @@ class _SourcesScreenState extends State<SourcesScreen> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         ListTile(
+                          leading: const Icon(Icons.edit_outlined),
+                          title: const Text('Edit Source'),
+                          subtitle: const Text(
+                            'Update URL, display name, or languages',
+                          ),
+                          onTap: () => Navigator.of(ctx).pop('edit'),
+                        ),
+                        ListTile(
                           leading: Icon(
                             incognito
                                 ? Icons.visibility
@@ -301,7 +393,9 @@ class _SourcesScreenState extends State<SourcesScreen> {
                     ),
                   ),
                 );
-                if (action == 'incognito') {
+                if (action == 'edit') {
+                  await _showEditSourceDialog(src);
+                } else if (action == 'incognito') {
                   await LocalDb.instance.setSourceIncognito(src.id, !incognito);
                   await _load();
                 } else if (action == 'remove' && mounted) {

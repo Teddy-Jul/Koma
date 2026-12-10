@@ -1,10 +1,10 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import '../models/manga.dart';
 import '../services/api_client.dart';
 import '../services/app_logger.dart';
 import '../services/local_db.dart';
+import '../widgets/manga_collection_view.dart';
 import '../widgets/manga_filter_sheet.dart';
 import 'manga_detail_screen.dart';
 
@@ -23,6 +23,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   List<String> _warnings = [];
   List<String> _selectedLangs = ['id', 'en'];
   final MangaFilterState _filter = MangaFilterState();
+  BrowseLayoutMode _layout = BrowseLayoutMode.grid;
   int _page = 1;
   bool _loading = true;
   bool _loadingMore = false;
@@ -67,6 +68,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Future<void> _initAndLoad() async {
+    final savedLayout = await LocalDb.instance.getSetting('browse_layout', 'grid');
+    if (mounted) {
+      setState(() => _layout = BrowseLayoutMode.fromString(savedLayout));
+    }
     final savedLangs = await LocalDb.instance.getSetting('langs', 'id,en');
     _selectedLangs = savedLangs
         .split(',')
@@ -191,6 +196,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
+  Future<void> _refreshAll() async {
+    ApiClient.instance.clearListCache();
+    await _loadSources();
+    await _loadManga();
+  }
+
+  Future<void> _cycleLayout() async {
+    final next = _layout.next;
+    setState(() => _layout = next);
+    await LocalDb.instance.setSetting('browse_layout', next.name);
+  }
+
   void _openFilterSheet() {
     showMangaFilterSheet(
       context: context,
@@ -216,6 +233,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
       appBar: AppBar(
         title: const Text('Koma'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            tooltip: 'Refresh',
+            onPressed: _loading ? null : _refreshAll,
+          ),
+          IconButton(
+            icon: Icon(_layout.icon),
+            tooltip: _layout.label,
+            onPressed: _cycleLayout,
+          ),
           IconButton(
             icon: Icon(
               Icons.tune,
@@ -276,10 +303,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
           Expanded(
             child: RefreshIndicator(
-              onRefresh: () async {
-                await _loadSources();
-                await _loadManga();
-              },
+              onRefresh: _refreshAll,
               child: _buildBody(),
             ),
           ),
@@ -354,184 +378,26 @@ class _DashboardScreenState extends State<DashboardScreen> {
       );
     }
 
-    return Column(
-      children: [
-        Expanded(
-          child: GridView.builder(
-            controller: _scrollCtrl,
-            padding: const EdgeInsets.all(12),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 2,
-              childAspectRatio: 0.62,
-              crossAxisSpacing: 10,
-              mainAxisSpacing: 10,
-            ),
-            itemCount: visible.length,
-            itemBuilder: (context, index) {
-              final item = visible[index];
-              return _MangaCard(
-                item: item,
-                onTap: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => MangaDetailScreen(
-                        sourceId: item.sourceId,
-                        mangaId: item.id,
-                        initialTitle: item.title,
-                        initialCover: item.coverUrl,
-                        alternatives: item.alternatives,
-                        langs: _selectedLangs,
-                      ),
-                    ),
-                  );
-                },
-              );
-            },
-          ),
-        ),
-        if (_loadingMore)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 10),
-            child: SizedBox(
-              width: 22,
-              height: 22,
-              child: CircularProgressIndicator(strokeWidth: 2.2),
+    return MangaCollectionView(
+      items: visible,
+      layout: _layout,
+      controller: _scrollCtrl,
+      showSourceBadges: true,
+      loadingMore: _loadingMore,
+      onTap: (item) {
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => MangaDetailScreen(
+              sourceId: item.sourceId,
+              mangaId: item.id,
+              initialTitle: item.title,
+              initialCover: item.coverUrl,
+              alternatives: item.alternatives,
+              langs: _selectedLangs,
             ),
           ),
-      ],
-    );
-  }
-}
-
-class _MangaCard extends StatelessWidget {
-  final MangaSummary item;
-  final VoidCallback onTap;
-
-  const _MangaCard({required this.item, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    final headers = ApiClient.instance.imageHeadersFor(item.sourceId);
-
-    return GestureDetector(
-      onTap: onTap,
-      child: Card(
-        clipBehavior: Clip.antiAlias,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            if (item.coverUrl.isNotEmpty)
-              CachedNetworkImage(
-                imageUrl: item.coverUrl,
-                httpHeaders: headers,
-                fit: BoxFit.cover,
-                placeholder: (_, __) => Container(color: Colors.black26),
-                errorWidget: (_, __, ___) => const Center(
-                  child: Icon(Icons.broken_image, size: 32),
-                ),
-              )
-            else
-              Container(
-                color: Colors.black26,
-                child: const Icon(Icons.menu_book, size: 40),
-              ),
-            Positioned.fill(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.transparent,
-                      Colors.black.withValues(alpha: 0.85),
-                    ],
-                    stops: const [0.55, 1.0],
-                  ),
-                ),
-              ),
-            ),
-            Positioned(
-              top: 6,
-              left: 6,
-              right: 6,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  _Badge(text: item.sourceName),
-                  if (item.alternatives.length > 1)
-                    _Badge(
-                      text: '+${item.alternatives.length - 1} sites',
-                      color: Colors.teal.shade700,
-                    ),
-                ],
-              ),
-            ),
-            Positioned(
-              left: 8,
-              right: 8,
-              bottom: 8,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    item.title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w600,
-                      fontSize: 13,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    item.latestChapter ??
-                        (item.mangaType != 'Unknown'
-                            ? item.mangaType
-                            : 'Tap to view'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: item.latestChapter != null
-                          ? Colors.amber.shade300
-                          : Colors.white60,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _Badge extends StatelessWidget {
-  final String text;
-  final Color? color;
-
-  const _Badge({required this.text, this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: (color ?? Colors.black).withValues(alpha: 0.75),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Text(
-        text,
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 10,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
+        );
+      },
     );
   }
 }

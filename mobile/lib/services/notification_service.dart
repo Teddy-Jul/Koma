@@ -70,6 +70,7 @@ class NotificationService {
             sourceId: bm.sourceId,
             mangaId: bm.mangaId,
             langs: langs,
+            forceRefresh: true,
           );
           if (detail.chapters.isEmpty) continue;
           final latest = detail.chapters.first;

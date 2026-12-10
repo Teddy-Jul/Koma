@@ -55,6 +55,26 @@ class MangaSummary {
     this.alternatives = const [],
   });
 
+  MangaSummary copyWith({
+    String? latestChapter,
+    double? chapterNumber,
+  }) =>
+      MangaSummary(
+        id: id,
+        sourceId: sourceId,
+        sourceName: sourceName,
+        title: title,
+        coverUrl: coverUrl,
+        latestChapter: latestChapter ?? this.latestChapter,
+        chapterNumber: chapterNumber ?? this.chapterNumber,
+        mangaType: mangaType,
+        status: status,
+        langs: langs,
+        genres: genres,
+        altTitles: altTitles,
+        alternatives: alternatives,
+      );
+
   factory MangaSummary.fromJson(Map<String, dynamic> json) {
     final alts = (json['alternatives'] as List<dynamic>? ?? [])
         .map((e) => SourceMatch.fromJson(e as Map<String, dynamic>))

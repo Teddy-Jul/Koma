@@ -1,10 +1,13 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
+import '../engine/custom_source.dart';
+import '../engine/manga_source.dart';
 import '../models/manga.dart';
 import '../services/api_client.dart';
 import '../services/local_db.dart';
 import 'reader_screen.dart';
+import 'webview_screen.dart';
 
 class MangaDetailScreen extends StatefulWidget {
   final String sourceId;
@@ -40,6 +43,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
   bool _refreshing = false;
   bool _streamingChapters = false;
   int _loadGen = 0;
+  final Set<String> _failedSources = {};
   bool _bookmarked = false;
   String? _error;
 
@@ -156,6 +160,25 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
         _refreshCrossSourceMatches(detail);
       }
     } catch (e) {
+      _failedSources.add(_activeSourceId);
+      final fallback = _alternatives.cast<SourceMatch?>().firstWhere(
+            (alt) => alt != null && !_failedSources.contains(alt.sourceId),
+            orElse: () => null,
+          );
+      if (fallback != null && mounted && gen == _loadGen) {
+        final failedId = _activeSourceId;
+        _activeSourceId = fallback.sourceId;
+        _activeMangaId = fallback.mangaId;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '$failedId unavailable, switched to ${fallback.sourceName}',
+            ),
+          ),
+        );
+        _load();
+        return;
+      }
       if (mounted && gen == _loadGen) {
         setState(() {
           _error = e.toString();
@@ -164,6 +187,22 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
         });
       }
     }
+  }
+
+  Future<void> _openInWebView() async {
+    await SourceRegistry.instance.init();
+    final src = SourceRegistry.instance.get(_activeSourceId);
+    if (src is! CustomSiteSource) return;
+    final url = src.resolveDetailUrl(_activeMangaId);
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => WebViewScreen(
+          url: url,
+          title: _detail?.title ?? widget.initialTitle,
+        ),
+      ),
+    );
   }
 
   Future<void> _toggleBookmark() async {
@@ -375,6 +414,11 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
         title: Text(displayTitle),
         actions: [
           IconButton(
+            icon: const Icon(Icons.public),
+            tooltip: 'Open in WebView',
+            onPressed: _openInWebView,
+          ),
+          IconButton(
             icon: _refreshing
                 ? const SizedBox(
                     width: 18,
@@ -407,6 +451,34 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
                           onPressed: () => _load(forceRefresh: true),
                           child: const Text('Retry'),
                         ),
+                        if (_alternatives.isNotEmpty) ...[
+                          const SizedBox(height: 16),
+                          const Text(
+                            'Try another source:',
+                            style: TextStyle(fontSize: 12, color: Colors.grey),
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            alignment: WrapAlignment.center,
+                            children: _alternatives
+                                .where((a) => a.sourceId != _activeSourceId)
+                                .map(
+                                  (alt) => ActionChip(
+                                    label: Text(alt.sourceName),
+                                    onPressed: () {
+                                      setState(() {
+                                        _activeSourceId = alt.sourceId;
+                                        _activeMangaId = alt.mangaId;
+                                      });
+                                      _load();
+                                    },
+                                  ),
+                                )
+                                .toList(),
+                          ),
+                        ],
                       ],
                     ),
                   ),

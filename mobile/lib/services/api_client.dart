@@ -49,6 +49,10 @@ class ApiClient {
     SourceRegistry.instance.breaker.recordSuccess(sourceId);
   }
 
+  void clearListCache() {
+    _listCache.clear();
+  }
+
   Future<void> clearAllCookies() async {
     await WebViewFetcher.instance.clearAllCookies();
     SourceRegistry.instance.clearAllCachedCookies();
@@ -79,6 +83,48 @@ class ApiClient {
     AppLogger.instance.info(
       'SOURCES',
       'Added custom site: ${cfg.name} (${cfg.preset.name})',
+    );
+  }
+
+  Future<void> updateCustomUrl({
+    required String existingId,
+    required String url,
+    required String name,
+    List<String>? langs,
+  }) async {
+    await SourceRegistry.instance.init();
+    final existing = SourceRegistry.instance.get(existingId);
+    final existingSelectors = existing is CustomSiteSource
+        ? Map<String, String>.from(existing.config.selectors)
+        : <String, String>{};
+    final built = await buildCustomConfigFromUrl(
+      rawUrl: url,
+      name: name,
+      langs: langs,
+    );
+    final mergedSelectors = <String, String>{
+      if (existing is CustomSiteSource && existing.config.baseUrl == built.baseUrl)
+        ...existingSelectors,
+      ...built.selectors,
+    };
+    if (!built.selectors.containsKey('latestPath')) {
+      mergedSelectors.remove('latestPath');
+    }
+    final updated = CustomSourceConfig(
+      id: existingId,
+      name: name.trim().isNotEmpty ? name.trim() : built.name,
+      baseUrl: built.baseUrl,
+      langs: built.langs,
+      description: built.description,
+      preset: built.preset,
+      selectors: mergedSelectors,
+    );
+    await SourceRegistry.instance.installCustom(updated);
+    clearCacheForSource(existingId);
+    sourcesRevision.value++;
+    AppLogger.instance.info(
+      'SOURCES',
+      'Updated source $existingId: ${updated.name} (${updated.baseUrl})',
     );
   }
 
@@ -194,8 +240,29 @@ class ApiClient {
     }
 
     final merged = compare ? mergeAndCompare(allItems) : allItems;
-    final finalItems =
+    final filtered =
         trimmed.isNotEmpty ? _filterByRelevance(merged, trimmed) : merged;
+    final finalItems = await Future.wait(
+      filtered.map((item) async {
+        if (item.latestChapter != null && item.latestChapter!.isNotEmpty) {
+          return item;
+        }
+        final cached = await LocalDb.instance.getCachedMangaDetail(
+          item.sourceId,
+          item.id,
+          langs,
+        );
+        if (cached != null && cached.chapters.isNotEmpty) {
+          final latest = cached.chapters.first;
+          final num = double.tryParse(latest.number) ?? 0.0;
+          return item.copyWith(
+            latestChapter: 'Chapter ${latest.number}',
+            chapterNumber: num,
+          );
+        }
+        return item;
+      }),
+    );
     return MangaListResult(items: finalItems, warnings: warnings);
   }
 

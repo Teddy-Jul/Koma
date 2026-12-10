@@ -1,9 +1,12 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
+import '../engine/custom_source.dart';
+import '../engine/manga_source.dart';
 import '../models/manga.dart';
 import '../services/api_client.dart';
 import '../services/local_db.dart';
+import 'webview_screen.dart';
 
 class ReaderScreen extends StatefulWidget {
   final String sourceId;
@@ -91,11 +94,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
 
     try {
-      final data = await ApiClient.instance.getChapterPages(
-        sourceId: widget.sourceId,
-        chapterId: _currentChapter.id,
-        mangaId: widget.mangaId,
-      );
+      final data = await ApiClient.instance
+          .getChapterPages(
+            sourceId: widget.sourceId,
+            chapterId: _currentChapter.id,
+            mangaId: widget.mangaId,
+          )
+          .timeout(const Duration(seconds: 25));
 
       if (mounted) {
         setState(() {
@@ -145,6 +150,22 @@ class _ReaderScreenState extends State<ReaderScreen> {
   String _chapterLabel(ChapterSummary ch) {
     final title = ch.title?.trim() ?? '';
     return title.isNotEmpty ? title : 'Ch. ${ch.number}';
+  }
+
+  Future<void> _openInWebView() async {
+    await SourceRegistry.instance.init();
+    final src = SourceRegistry.instance.get(widget.sourceId);
+    if (src is! CustomSiteSource) return;
+    final url = src.resolveChapterUrl(_currentChapter.id);
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => WebViewScreen(
+          url: url,
+          title: '${widget.mangaTitle} • ${_chapterLabel(_currentChapter)}',
+        ),
+      ),
+    );
   }
 
   void _goToChapter(ChapterSummary target) {
@@ -331,6 +352,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
                         ),
                       ),
                       IconButton(
+                        icon: const Icon(Icons.public, color: Colors.white),
+                        tooltip: 'Open in WebView',
+                        onPressed: _openInWebView,
+                      ),
+                      IconButton(
                         icon: const Icon(Icons.refresh, color: Colors.white),
                         tooltip: 'Refresh Chapter',
                         onPressed: _loadPages,
@@ -444,6 +470,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
               FilledButton(
                 onPressed: _loadPages,
                 child: const Text('Retry'),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: _openInWebView,
+                icon: const Icon(Icons.public),
+                label: const Text('Open in WebView'),
               ),
             ],
           ),
