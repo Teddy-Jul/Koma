@@ -135,6 +135,12 @@ List<String> detectSiteLangs(String html, String url) {
   var idScore = 0;
   var enScore = 0;
 
+  final pathSegs = Uri.tryParse(url)?.pathSegments ?? const [];
+  if (pathSegs.isNotEmpty) {
+    final firstSeg = pathSegs.first.toLowerCase();
+    if (firstSeg == 'id') idScore += 6;
+    if (firstSeg == 'en') enScore += 6;
+  }
   if (htmlLang.startsWith('id')) idScore += 4;
   if (htmlLang.startsWith('en')) enScore += 4;
   if (url.toLowerCase().endsWith('.id') || url.toLowerCase().contains('.id/')) {
@@ -169,6 +175,55 @@ List<String> detectSiteLangs(String html, String url) {
   return const ['en'];
 }
 
+Future<String?> _probeV1ListApiFromHtml(String html, String baseUrl) async {
+  final scriptMatches = RegExp(
+    r'''<script[^>]+src=["']([^"']+\.js[^"']*)["']''',
+    caseSensitive: false,
+  ).allMatches(html);
+  for (final m in scriptMatches.take(3)) {
+    final rawSrc = m.group(1) ?? '';
+    if (rawSrc.isEmpty) continue;
+    final scriptUrl = rawSrc.startsWith('http')
+        ? rawSrc
+        : rawSrc.startsWith('/')
+            ? '$baseUrl$rawSrc'
+            : '$baseUrl/$rawSrc';
+    try {
+      final scriptUri = SecurityGuard.validateExternalUrl(scriptUrl);
+      final jsRes = await AppHttpClient.instance.client
+          .get(scriptUri)
+          .timeout(const Duration(seconds: 10));
+      if (jsRes.statusCode != 200) continue;
+      final jsBody = utf8.decode(jsRes.bodyBytes, allowMalformed: true);
+      final apiCandidates = RegExp(r'https://[a-zA-Z0-9.-]+/v[12]\b')
+          .allMatches(jsBody)
+          .map((e) => e.group(0)!)
+          .toSet();
+      for (final candidate in apiCandidates) {
+        try {
+          final probeUri = SecurityGuard.validateExternalUrl(
+            '$candidate/manga/list?page=1&page_size=1',
+          );
+          final probeRes = await AppHttpClient.instance.client
+              .get(probeUri, headers: {'Origin': baseUrl, 'Referer': '$baseUrl/'})
+              .timeout(const Duration(seconds: 5));
+          if (probeRes.statusCode == 200) {
+            final decoded = jsonDecode(probeRes.body);
+            if (decoded is Map<String, dynamic> &&
+                decoded['data'] is List &&
+                (decoded['data'] as List).isNotEmpty &&
+                (decoded['data'] as List).first is Map &&
+                ((decoded['data'] as List).first as Map).containsKey('manga_id')) {
+              return candidate;
+            }
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
 Future<CustomSourceConfig> buildCustomConfigFromUrl({
   required String rawUrl,
   String? name,
@@ -179,12 +234,14 @@ Future<CustomSourceConfig> buildCustomConfigFromUrl({
       : 'https://${rawUrl.trim()}';
   final parsed = SecurityGuard.validateExternalUrl(formatted);
   final baseUrl = '${parsed.scheme}://${parsed.host}';
+  final cleanPath = parsed.path.replaceAll(RegExp(r'^/+|/+$'), '');
+  final fetchUrl = cleanPath.isNotEmpty ? '$baseUrl/$cleanPath/' : baseUrl;
 
   String html = '';
   try {
-    final cookie = await WebViewFetcher.instance.getCookiesForUrl(baseUrl);
+    final cookie = await WebViewFetcher.instance.getCookiesForUrl(fetchUrl);
     final res = await AppHttpClient.instance.client.get(
-      Uri.parse(baseUrl),
+      Uri.parse(fetchUrl),
       headers: {
         'User-Agent': WebViewFetcher.sharedUserAgent,
         if (cookie.isNotEmpty) 'Cookie': cookie,
@@ -192,22 +249,41 @@ Future<CustomSourceConfig> buildCustomConfigFromUrl({
     ).timeout(const Duration(seconds: 15));
     if (res.statusCode == 200) {
       html = utf8.decode(res.bodyBytes, allowMalformed: true);
+      if (!html.contains('<a ') && WebViewFetcher.instance.isSupported) {
+        final rendered =
+            await WebViewFetcher.instance.fetchRenderedHtml(fetchUrl);
+        if (rendered != null && rendered.isNotEmpty) html = rendered;
+      }
     } else if (WebViewFetcher.instance.isSupported) {
-      html = await WebViewFetcher.instance.fetchRenderedHtml(baseUrl) ?? '';
+      html = await WebViewFetcher.instance.fetchRenderedHtml(fetchUrl) ?? '';
     }
   } catch (_) {
     if (WebViewFetcher.instance.isSupported) {
-      html = await WebViewFetcher.instance.fetchRenderedHtml(baseUrl) ?? '';
+      html = await WebViewFetcher.instance.fetchRenderedHtml(fetchUrl) ?? '';
     }
   }
 
-  var preset = detectSitePreset(html, baseUrl);
+  var preset = detectSitePreset(html, fetchUrl);
   final hostClean = parsed.host.replaceFirst('www.', '');
-  if (preset == SitePreset.generic && hostClean.isNotEmpty) {
+  var selectors = <String, String>{};
+  if (cleanPath.isNotEmpty) {
+    selectors['latestPath'] = cleanPath;
+  }
+  if (preset == SitePreset.generic && !html.contains('<a ')) {
+    final v1Api = await _probeV1ListApiFromHtml(html, baseUrl);
+    if (v1Api != null) {
+      preset = SitePreset.restApi;
+      selectors['apiBase'] = v1Api;
+      selectors['apiFormat'] = 'v1List';
+    }
+  }
+  if (preset == SitePreset.generic &&
+      !html.contains('<a ') &&
+      hostClean.isNotEmpty) {
     try {
       final probe = await AppHttpClient.instance.client
           .get(Uri.parse('https://api.$hostClean/manga?limit=1'))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 4));
       if (probe.statusCode == 200) {
         final decoded = jsonDecode(probe.body);
         if (decoded is Map<String, dynamic> && decoded['data'] is List) {
@@ -217,16 +293,23 @@ Future<CustomSourceConfig> buildCustomConfigFromUrl({
     } catch (_) {}
   }
   final detectedLangs =
-      (langs != null && langs.isNotEmpty) ? langs : detectSiteLangs(html, baseUrl);
-  final id = hostClean.replaceAll('.', '-').toLowerCase();
+      (langs != null && langs.isNotEmpty) ? langs : detectSiteLangs(html, fetchUrl);
+  final pathSlug = cleanPath.isNotEmpty
+      ? '-${cleanPath.replaceAll(RegExp(r'[^a-zA-Z0-9]+'), '-').toLowerCase()}'
+      : '';
+  final id = '${hostClean.replaceAll('.', '-').toLowerCase()}$pathSlug';
+  final defaultName = cleanPath.isNotEmpty
+      ? '$hostClean (${cleanPath.toUpperCase()})'
+      : hostClean;
 
   return CustomSourceConfig(
     id: id,
-    name: (name != null && name.trim().isNotEmpty) ? name.trim() : hostClean,
+    name: (name != null && name.trim().isNotEmpty) ? name.trim() : defaultName,
     baseUrl: baseUrl,
     langs: detectedLangs,
     description: 'Custom site (${preset.name} layout)',
     preset: preset,
+    selectors: selectors,
   );
 }
 
@@ -235,8 +318,18 @@ class CustomSiteSource extends MangaSource {
   static const Duration _timeout = Duration(seconds: 15);
   static const String _ua = WebViewFetcher.sharedUserAgent;
   String _cachedCookie = '';
+  String? _discoveredV1ApiBase;
+  bool _probedV1Api = false;
 
   CustomSiteSource(this.config);
+
+  bool get _isV1ListApi =>
+      config.selectors['apiFormat'] == 'v1List' ||
+      _discoveredV1ApiBase != null;
+
+  String get _v1ApiOrigin =>
+      _discoveredV1ApiBase ??
+      (config.selectors['apiBase'] ?? _apiOrigin).replaceAll(RegExp(r'/+$'), '');
 
   @override
   void clearCachedCookies() {
@@ -280,6 +373,9 @@ class CustomSiteSource extends MangaSource {
         : '$_base/covers';
   }
 
+  int _foregroundRequests = 0;
+  final Map<String, int> _detailFetchGen = {};
+
   @override
   Map<String, String> get imageHeaders => config.preset == SitePreset.restApi
       ? {
@@ -292,9 +388,15 @@ class CustomSiteSource extends MangaSource {
           if (_cachedCookie.isNotEmpty) 'Cookie': _cachedCookie,
         };
 
-  Future<String> _fetchHtml(String url) async {
+  Future<String> _fetchHtml(
+    String url, {
+    bool allowWebView = true,
+    bool useCachedCookieOnly = false,
+  }) async {
     final uri = SecurityGuard.validateExternalUrl(url);
-    final cookie = await WebViewFetcher.instance.getCookiesForUrl(url);
+    final cookie = useCachedCookieOnly
+        ? _cachedCookie
+        : await WebViewFetcher.instance.getCookiesForUrl(url);
     if (cookie.isNotEmpty) _cachedCookie = cookie;
     final headers = {
       ...imageHeaders,
@@ -307,14 +409,15 @@ class CustomSiteSource extends MangaSource {
       if (res.statusCode == 200) {
         return utf8.decode(res.bodyBytes, allowMalformed: true);
       }
-      if ((res.statusCode == 403 || res.statusCode == 503) &&
+      if (allowWebView &&
+          (res.statusCode == 403 || res.statusCode == 503) &&
           WebViewFetcher.instance.isSupported) {
         final rendered = await WebViewFetcher.instance.fetchRenderedHtml(url);
         if (rendered != null && rendered.isNotEmpty) return rendered;
       }
       throw Exception('${config.name} HTTP ${res.statusCode}');
     } catch (e) {
-      if (WebViewFetcher.instance.isSupported) {
+      if (allowWebView && WebViewFetcher.instance.isSupported) {
         final rendered = await WebViewFetcher.instance.fetchRenderedHtml(url);
         if (rendered != null && rendered.isNotEmpty) return rendered;
       }
@@ -375,8 +478,12 @@ class CustomSiteSource extends MangaSource {
   String _chapterPath(String? href) {
     if (href == null || href.isEmpty) return '';
     final uri = Uri.tryParse(href.trim());
-    final path = uri != null ? uri.path : href.trim();
-    return path.replaceAll(RegExp(r'^/+|/+$'), '');
+    final path = (uri != null ? uri.path : href.trim())
+        .replaceAll(RegExp(r'^/+|/+$'), '');
+    if (uri != null && uri.queryParameters.containsKey('episode_no')) {
+      return '$path?${uri.query}';
+    }
+    return path;
   }
 
   List<MangaSummary> _parseCards(String body) {
@@ -649,7 +756,9 @@ class CustomSiteSource extends MangaSource {
       }
       if (inNav) continue;
 
-      final img = a.querySelector('img');
+      final img = a.querySelector('img') ??
+          a.parent?.querySelector('img') ??
+          a.parent?.parent?.querySelector('img');
       if (img == null) continue;
 
       final id = _slug(href);
@@ -668,6 +777,13 @@ class CustomSiteSource extends MangaSource {
         title = (img.attributes['alt'] ?? a.attributes['title'] ?? '')
             .toString()
             .trim();
+      }
+      if (title.isEmpty) {
+        final anchorText = a.text.toString().trim();
+        if (anchorText.isNotEmpty &&
+            !ignoredTitles.contains(anchorText.toLowerCase())) {
+          title = anchorText;
+        }
       }
       if (title.isEmpty) {
         final parent = a.parent?.parent ?? a.parent;
@@ -887,6 +1003,9 @@ class CustomSiteSource extends MangaSource {
 
   @override
   Future<List<MangaSummary>> getLatest(int page, List<String> langs) async {
+    if (_isV1ListApi) {
+      return _v1ListGetLatest(page, langs);
+    }
     if (config.preset == SitePreset.restApi) {
       return _restApiGetLatest(page, langs);
     }
@@ -906,6 +1025,17 @@ class CustomSiteSource extends MangaSource {
           };
     try {
       final html = await _fetchHtml(url);
+      if (page <= 1 &&
+          config.preset == SitePreset.generic &&
+          !html.contains('<a ') &&
+          !_probedV1Api) {
+        _probedV1Api = true;
+        final v1Api = await _probeV1ListApiFromHtml(html, _base);
+        if (v1Api != null) {
+          _discoveredV1ApiBase = v1Api;
+          return await _v1ListGetLatest(page, langs);
+        }
+      }
       final cards = _parseCards(html);
       if (cards.isNotEmpty) return cards;
       if (page <= 1) {
@@ -962,6 +1092,9 @@ class CustomSiteSource extends MangaSource {
     int page,
     List<String> langs,
   ) async {
+    if (_isV1ListApi) {
+      return _v1ListSearch(query, page, langs);
+    }
     if (config.preset == SitePreset.restApi) {
       return _restApiSearch(query, page, langs);
     }
@@ -1014,7 +1147,14 @@ class CustomSiteSource extends MangaSource {
   }
 
   @override
-  Future<MangaDetail> getMangaDetails(String mangaId, List<String> langs) async {
+  Future<MangaDetail> getMangaDetails(
+    String mangaId,
+    List<String> langs, {
+    void Function(MangaDetail partial)? onChaptersUpdated,
+  }) async {
+    if (_isV1ListApi) {
+      return _v1ListGetDetails(mangaId, langs);
+    }
     if (config.preset == SitePreset.restApi) {
       return _restApiGetDetails(mangaId, langs);
     }
@@ -1050,10 +1190,12 @@ class CustomSiteSource extends MangaSource {
     ];
 
     String? body;
+    String? loadedDetailUrl;
     Object? lastErr;
     for (final url in candidates.toSet()) {
       try {
         body = await _fetchHtml(url);
+        loadedDetailUrl = url;
         break;
       } catch (e) {
         lastErr = e;
@@ -1102,10 +1244,21 @@ class CustomSiteSource extends MangaSource {
       if (titleRaw.isNotEmpty) break;
     }
     if (titleRaw.isEmpty) {
+      titleRaw =
+          (doc.querySelector('.info .subj, .detail_header .subj')?.text.trim() ??
+              '');
+    }
+    if (titleRaw.isEmpty) {
       titleRaw = (doc
                   .querySelector('meta[property="og:title"]')
                   ?.attributes['content']
                   ?.split(RegExp(r'\s+[–—|]\s+'))
+                  .first
+                  .trim() ??
+              doc
+                  .querySelector('title')
+                  ?.text
+                  .split(RegExp(r'\s+[–—|-]\s+'))
                   .first
                   .trim() ??
               clean);
@@ -1168,120 +1321,308 @@ class CustomSiteSource extends MangaSource {
     final seen = <String>{};
     final chapterSelector = config.selectors['chapterLink'] ??
         "#chapterlist li a, .wp-manga-chapter a, #Daftar_Chapter td.judulseries a, .lchx a, .chapters a, .chapter-list a, .list-chapter a, a[href*='/chapter/'], a[href*='/chapter-'], a[href*='-chapter-'], a[href*='chapter-'], a[href*='/ch-'], a[href*='/ch/'], a[href*='episode_no=']";
-    for (final a in doc.querySelectorAll(chapterSelector)) {
-      final href = (a.attributes['href'] ?? '').trim();
-      if (!_isSameHostOrRelative(href) || _isNavOrAd(a)) continue;
-      final chId = _chapterPath(href);
-      if (chId.isEmpty || !seen.add(chId)) continue;
 
-      // Prefer chapter number from URL slug (e.g. "...-chapter-946") so
-      // concatenated relative dates like "Chapter 9461 hari yang lalu" do not
-      // corrupt the number into 9461.
-      final slugMatch =
-          RegExp(r'(?:chapter|ch)[-_](\d+(?:\.\d+)?)', caseSensitive: false)
-              .firstMatch(chId);
-      final rawText = a.text.trim();
-      final relMatch = RegExp(
-        r'(\d+\s*(?:(?:hari|minggu|bulan|tahun|jam|menit|detik)\s*yang\s*lalu|(?:day|week|month|year|hour|minute)s?\s*ago))',
-        caseSensitive: false,
-      ).firstMatch(rawText);
-
-      final cleanTitle = rawText
-          .replaceFirst(
+    void extractChaptersFromDoc(dynamic targetDoc) {
+      for (final a in targetDoc.querySelectorAll(chapterSelector)) {
+        final href = (a.attributes['href'] ?? '').trim();
+        if (!_isSameHostOrRelative(href) || _isNavOrAd(a)) continue;
+        final chId = _chapterPath(href);
+        if (chId.isEmpty) continue;
+        final epNoMatch =
+            RegExp(r'[?&]episode_no=(\d+)', caseSensitive: false)
+                .firstMatch(chId);
+        // Skip CTA buttons like "Baca Episode 1" / "Lanjutkan Membaca" outside #_listUl
+        // so the real episode row (e.g. PROLOG) is not shadowed by seen.add(chId).
+        if (epNoMatch != null &&
+            a.querySelector('.subj, .tx') == null &&
+            a.parent?.localName != 'li') {
+          continue;
+        }
+        if (!seen.add(chId)) continue;
+        final slugMatch = epNoMatch ??
             RegExp(
-              r'\s*\d+\s*(?:hari|minggu|bulan|tahun|jam|menit|detik)\s*yang\s*lalu.*$',
+              r'(?:chapter|ch|ep|episode)[-_](\d+(?:\.\d+)?)',
               caseSensitive: false,
-            ),
-            '',
-          )
-          .replaceFirst(
-            RegExp(
-              r'\s*\d+\s*(?:day|week|month|year|hour|minute)s?\s*ago.*$',
-              caseSensitive: false,
-            ),
-            '',
-          )
-          .trim();
+            ).firstMatch(chId);
+        final rawText = a.text.trim();
+        final relMatch = RegExp(
+          r'(\d+\s*(?:(?:hari|minggu|bulan|tahun|jam|menit|detik)\s*yang\s*lalu|(?:day|week|month|year|hour|minute)s?\s*ago))',
+          caseSensitive: false,
+        ).firstMatch(rawText);
 
-      String? releasedAt = relMatch?.group(1)?.trim();
-      if (releasedAt == null || releasedAt.isEmpty) {
-        final row = a.parent;
-        final container = (row != null &&
-                (row.localName == 'td' ||
-                    row.localName == 'span' ||
-                    row.localName == 'div'))
-            ? (row.parent ?? row)
-            : row;
-        final dateText = container
-            ?.querySelector(
-              '.chapterdate, .chapter-release-date, td.tanggalseries, .date, time',
+        final cleanTitle = rawText
+            .replaceFirst(
+              RegExp(
+                r'\s*\d+\s*(?:hari|minggu|bulan|tahun|jam|menit|detik)\s*yang\s*lalu.*$',
+                caseSensitive: false,
+              ),
+              '',
             )
-            ?.text
+            .replaceFirst(
+              RegExp(
+                r'\s*\d+\s*(?:day|week|month|year|hour|minute)s?\s*ago.*$',
+                caseSensitive: false,
+              ),
+              '',
+            )
             .trim();
-        if (dateText != null && dateText.isNotEmpty) {
-          releasedAt = dateText;
-        } else if (container != null) {
-          final containerText = container.text.trim();
-          final dateMatch = RegExp(
-            r'\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d+\s*(?:hari|minggu|bulan|tahun)\s*yang\s*lalu|\d+\s*(?:day|week|month|year)s?\s*ago|(?:Jan|Feb|Mar|Apr|Mei|May|Jun|Jul|Agu|Aug|Sep|Okt|Oct|Nov|Des|Dec)[a-z]*\s+\d{1,2},?\s+\d{4}|\d{1,2}\s+(?:Jan|Feb|Mar|Apr|Mei|May|Jun|Jul|Agu|Aug|Sep|Okt|Oct|Nov|Des|Dec)[a-z]*\s+\d{4})\b',
-            caseSensitive: false,
-          ).firstMatch(containerText);
-          if (dateMatch != null) {
-            releasedAt = dateMatch.group(0)?.trim();
+
+        String? releasedAt = relMatch?.group(1)?.trim();
+        if (releasedAt == null || releasedAt.isEmpty) {
+          final row = a.parent;
+          final container = (row != null &&
+                  (row.localName == 'td' ||
+                      row.localName == 'span' ||
+                      row.localName == 'div'))
+              ? (row.parent ?? row)
+              : row;
+          final dateText = container
+              ?.querySelector(
+                '.chapterdate, .chapter-release-date, td.tanggalseries, .date, time',
+              )
+              ?.text
+              .trim();
+          if (dateText != null && dateText.isNotEmpty) {
+            releasedAt = dateText;
+          } else if (container != null) {
+            final containerText = container.text.trim();
+            final dateMatch = RegExp(
+              r'\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d+\s*(?:hari|minggu|bulan|tahun)\s*yang\s*lalu|\d+\s*(?:day|week|month|year)s?\s*ago|(?:Jan|Feb|Mar|Apr|Mei|May|Jun|Jul|Agu|Aug|Sep|Okt|Oct|Nov|Des|Dec)[a-z]*\s+\d{1,2},?\s+\d{4}|\d{1,2}\s+(?:Jan|Feb|Mar|Apr|Mei|May|Jun|Jul|Agu|Aug|Sep|Okt|Oct|Nov|Des|Dec)[a-z]*\s+\d{4})\b',
+              caseSensitive: false,
+            ).firstMatch(containerText);
+            if (dateMatch != null) {
+              releasedAt = dateMatch.group(0)?.trim();
+            }
           }
+        }
+
+        final matchedNumStr = slugMatch?.group(1);
+        final num = matchedNumStr != null
+            ? (double.tryParse(matchedNumStr) ?? 0.0)
+            : parseChapterNumber(cleanTitle);
+        final number = num > 0
+            ? (num == num.roundToDouble()
+                ? num.toInt().toString()
+                : num.toString())
+            : (cleanTitle.isNotEmpty ? cleanTitle : chId);
+        var chapterTitle = 'Chapter $number';
+        if (epNoMatch != null) {
+          final subj = a
+                  .querySelector('.subj, .tx')
+                  ?.text
+                  .replaceFirst(RegExp(r'^UP\s+', caseSensitive: false), '')
+                  .trim() ??
+              '';
+          if (subj.isNotEmpty) {
+            chapterTitle = subj;
+          } else if (cleanTitle.isNotEmpty) {
+            chapterTitle =
+                cleanTitle.split(RegExp(r'\s{2,}|\n')).first.trim();
+          }
+        }
+        chapters.add(
+          ChapterSummary(
+            id: chId,
+            number: number,
+            title: chapterTitle,
+            releasedAt:
+                (releasedAt != null && releasedAt.isNotEmpty) ? releasedAt : null,
+            lang: config.langs.isNotEmpty ? config.langs.first : null,
+          ),
+        );
+      }
+    }
+
+    extractChaptersFromDoc(doc);
+
+    void sortChapters() {
+      chapters.sort((a, b) {
+        final na = double.tryParse(a.number) ?? -1;
+        final nb = double.tryParse(b.number) ?? -1;
+        return nb.compareTo(na);
+      });
+    }
+
+    sortChapters();
+
+    MangaDetail buildDetail() => MangaDetail(
+          id: clean,
+          sourceId: config.id,
+          sourceName: config.name,
+          title: title.isNotEmpty ? title : clean,
+          coverUrl: coverUrl,
+          mangaType: 'Unknown',
+          description: desc,
+          genres: genres,
+          chapters: List<ChapterSummary>.from(chapters),
+        );
+
+    // When .paginate is present and caller supports live updates, return page 1
+    // immediately and fetch the remaining pages via a shared work-stealing queue
+    // ordered from both ends (newest + earliest) so Chapter 1 and recent
+    // chapters appear first without idle workers or UI rebuild thrashing.
+    if (onChaptersUpdated != null &&
+        loadedDetailUrl != null &&
+        clean.contains('title_no=') &&
+        doc.querySelector('.paginate a[href*="page="]') != null) {
+      final maxNum = chapters
+          .map((c) => double.tryParse(c.number) ?? 0)
+          .fold<double>(0, (a, b) => a > b ? a : b);
+      final estPages = maxNum > 10 ? (maxNum / 10).ceil().clamp(2, 100) : 40;
+      final queue = <int>[];
+      var lo = 2;
+      var hi = estPages;
+      while (lo <= hi) {
+        queue.add(lo++);
+        if (lo <= hi) queue.add(hi--);
+      }
+
+      final sep = loadedDetailUrl.contains('?') ? '&' : '?';
+      Future<String?> fetchPage(int p, {bool allowWebView = false}) async {
+        final pageUrl = '$loadedDetailUrl${sep}page=$p';
+        final attempts = allowWebView ? 1 : 2;
+        final timeout = allowWebView
+            ? const Duration(seconds: 15)
+            : const Duration(seconds: 5);
+        for (var attempt = 0; attempt < attempts; attempt++) {
+          try {
+            return await _fetchHtml(
+              pageUrl,
+              allowWebView: allowWebView,
+              useCachedCookieOnly: !allowWebView,
+            ).timeout(timeout);
+          } catch (e) {
+            if (e.toString().contains('HTTP 404')) return '';
+            if (attempt < attempts - 1) {
+              await Future<void>.delayed(const Duration(milliseconds: 300));
+            }
+          }
+        }
+        return null;
+      }
+
+      var lastNotify = DateTime.fromMillisecondsSinceEpoch(0);
+      var dirty = false;
+      void maybeNotify({bool force = false}) {
+        if (!dirty && !force) return;
+        final now = DateTime.now();
+        if (!force && now.difference(lastNotify).inMilliseconds < 300) return;
+        lastNotify = now;
+        dirty = false;
+        sortChapters();
+        onChaptersUpdated(buildDetail());
+      }
+
+      Future<void> waitForForeground() async {
+        while (_foregroundRequests > 0) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
         }
       }
 
-      final num = slugMatch != null
-          ? (double.tryParse(slugMatch.group(1)!) ?? 0.0)
-          : parseChapterNumber(cleanTitle);
-      final number = num > 0
-          ? (num == num.roundToDouble() ? num.toInt().toString() : num.toString())
-          : (cleanTitle.isNotEmpty ? cleanTitle : chId);
-      chapters.add(
-        ChapterSummary(
-          id: chId,
-          number: number,
-          title: 'Chapter $number',
-          releasedAt:
-              (releasedAt != null && releasedAt.isNotEmpty) ? releasedAt : null,
-          lang: config.langs.isNotEmpty ? config.langs.first : null,
-        ),
-      );
+      final fetchGen = (_detailFetchGen[clean] ?? 0) + 1;
+      _detailFetchGen[clean] = fetchGen;
+      bool isCancelled() => _detailFetchGen[clean] != fetchGen;
+
+      () async {
+        var qIdx = 0;
+        var httpSucceeded = 0;
+        var httpFailed = 0;
+        final failed = <int>[];
+        Future<void> runWorker() async {
+          while (qIdx < queue.length && !isCancelled()) {
+            if (httpSucceeded == 0 && httpFailed >= 3) break;
+            await waitForForeground();
+            if (qIdx >= queue.length || isCancelled()) break;
+            final p = queue[qIdx++];
+            final pHtml = await fetchPage(p);
+            if (isCancelled()) return;
+            if (pHtml == null) {
+              httpFailed++;
+              failed.add(p);
+              await Future<void>.delayed(const Duration(milliseconds: 400));
+              continue;
+            }
+            httpSucceeded++;
+            if (pHtml.isEmpty) continue;
+            final before = chapters.length;
+            extractChaptersFromDoc(html_parser.parse(pHtml));
+            if (chapters.length > before) {
+              dirty = true;
+              maybeNotify();
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 120));
+          }
+        }
+
+        const workerCount = 2;
+        await Future.wait(List.generate(workerCount, (_) => runWorker()));
+        if (isCancelled()) return;
+        if (httpSucceeded == 0 && qIdx < queue.length) {
+          failed.addAll(queue.sublist(qIdx));
+        }
+        if (failed.isNotEmpty) {
+          final useWebView = httpSucceeded == 0;
+          await Future.delayed(Duration(milliseconds: useWebView ? 600 : 1500));
+          if (isCancelled()) return;
+          final retryQueue = useWebView
+              ? failed.take(4).toList()
+              : List<int>.from(failed);
+          var rIdx = 0;
+          Future<void> runRetryWorker() async {
+            while (rIdx < retryQueue.length && !isCancelled()) {
+              await waitForForeground();
+              if (rIdx >= retryQueue.length || isCancelled()) break;
+              final p = retryQueue[rIdx++];
+              final pHtml = await fetchPage(p, allowWebView: useWebView);
+              if (isCancelled()) return;
+              if (pHtml != null && pHtml.isNotEmpty) {
+                final before = chapters.length;
+                extractChaptersFromDoc(html_parser.parse(pHtml));
+                if (chapters.length > before) {
+                  dirty = true;
+                  maybeNotify();
+                }
+              }
+              await Future<void>.delayed(const Duration(milliseconds: 250));
+            }
+          }
+
+          await runRetryWorker();
+        }
+        if (!isCancelled()) maybeNotify(force: true);
+      }();
     }
 
-    chapters.sort((a, b) {
-      final na = double.tryParse(a.number) ?? -1;
-      final nb = double.tryParse(b.number) ?? -1;
-      return nb.compareTo(na);
-    });
-
-    return MangaDetail(
-      id: clean,
-      sourceId: config.id,
-      sourceName: config.name,
-      title: title.isNotEmpty ? title : clean,
-      coverUrl: coverUrl,
-      mangaType: 'Unknown',
-      description: desc,
-      genres: genres,
-      chapters: chapters,
-    );
+    return buildDetail();
   }
 
   @override
   Future<ChapterPages> getChapterPages(String chapterId, {String? mangaId}) async {
+    _foregroundRequests++;
+    try {
+      return await _getChapterPagesImpl(chapterId, mangaId: mangaId);
+    } finally {
+      _foregroundRequests--;
+    }
+  }
+
+  Future<ChapterPages> _getChapterPagesImpl(String chapterId, {String? mangaId}) async {
+    if (_isV1ListApi) {
+      return _v1ListGetChapterPages(chapterId, mangaId: mangaId);
+    }
     if (config.preset == SitePreset.restApi) {
       return _restApiGetChapterPages(chapterId, mangaId: mangaId);
     }
     final clean = chapterId.replaceAll(RegExp(r'^/+|/+$'), '');
-    final candidates = <String>[
-      '$_base/$clean',
-      '$_base/$clean/',
-      if (!clean.startsWith('manga/')) '$_base/manga/$clean/',
-      if (mangaId != null && mangaId.isNotEmpty && !clean.contains('/'))
-        '$_base/manga/$mangaId/$clean/',
-    ];
+    final candidates = clean.contains('?')
+        ? <String>['$_base/$clean']
+        : <String>[
+            '$_base/$clean',
+            '$_base/$clean/',
+            if (!clean.startsWith('manga/')) '$_base/manga/$clean/',
+            if (mangaId != null && mangaId.isNotEmpty && !clean.contains('/'))
+              '$_base/manga/$mangaId/$clean/',
+          ];
 
     String? body;
     String? loadedUrl;
@@ -1846,6 +2187,216 @@ class CustomSiteSource extends MangaSource {
       mangaId: resolvedMangaId,
       sourceId: config.id,
       title: title,
+      pages: pages,
+    );
+  }
+
+  Map<String, String> get _v1Headers => {
+        'Origin': _base,
+        'Referer': '$_base/',
+        'User-Agent': _ua,
+      };
+
+  List<String> _v1TaxonomyNames(Map<String, dynamic>? taxonomy, String key) {
+    final list = taxonomy?[key] as List<dynamic>? ?? [];
+    return list
+        .whereType<Map>()
+        .map((e) => e['name']?.toString().trim() ?? '')
+        .where((s) => s.isNotEmpty)
+        .toList();
+  }
+
+  MangaSummary _v1ToSummary(Map<String, dynamic> item) {
+    final taxonomy = item['taxonomy'] as Map<String, dynamic>?;
+    final formats = _v1TaxonomyNames(taxonomy, 'Format');
+    final genres = _v1TaxonomyNames(taxonomy, 'Genre');
+    final chNum = (item['latest_chapter_number'] as num?)?.toDouble() ?? 0.0;
+    final chLabel = chNum > 0
+        ? 'Chapter ${chNum == chNum.roundToDouble() ? chNum.toInt() : chNum}'
+        : null;
+    final rawCover = (item['cover_portrait_url']?.toString().isNotEmpty == true)
+        ? item['cover_portrait_url']?.toString()
+        : item['cover_image_url']?.toString();
+    final altRaw = item['alternative_title']?.toString() ?? '';
+    final altTitles = altRaw
+        .split(RegExp(r'[|,]'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .take(12)
+        .toList();
+    return MangaSummary(
+      id: item['manga_id']?.toString() ?? '',
+      sourceId: config.id,
+      sourceName: config.name,
+      title: item['title']?.toString().trim() ?? 'Untitled',
+      coverUrl: _normalizeUrl(rawCover),
+      latestChapter: chLabel,
+      chapterNumber: chNum,
+      mangaType: formats.isNotEmpty ? formats.first : 'Unknown',
+      langs: config.langs,
+      genres: genres,
+      altTitles: altTitles,
+    );
+  }
+
+  Future<List<MangaSummary>> _v1ListGetLatest(
+    int page,
+    List<String> langs,
+  ) async {
+    final uri = SecurityGuard.validateExternalUrl(
+      '$_v1ApiOrigin/manga/list?page=$page&page_size=24',
+    );
+    final res = await AppHttpClient.instance.client
+        .get(uri, headers: _v1Headers)
+        .timeout(_timeout);
+    if (res.statusCode != 200) {
+      throw Exception('${config.name} API HTTP ${res.statusCode}');
+    }
+    final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+    final list = decoded['data'] as List<dynamic>? ?? [];
+    return list
+        .whereType<Map<String, dynamic>>()
+        .map(_v1ToSummary)
+        .where((m) => m.id.isNotEmpty)
+        .toList();
+  }
+
+  Future<List<MangaSummary>> _v1ListSearch(
+    String query,
+    int page,
+    List<String> langs,
+  ) async {
+    final encoded = Uri.encodeQueryComponent(query);
+    final uri = SecurityGuard.validateExternalUrl(
+      '$_v1ApiOrigin/manga/list?page=$page&page_size=24&q=$encoded',
+    );
+    final res = await AppHttpClient.instance.client
+        .get(uri, headers: _v1Headers)
+        .timeout(_timeout);
+    if (res.statusCode != 200) {
+      throw Exception('${config.name} API HTTP ${res.statusCode}');
+    }
+    final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+    final list = decoded['data'] as List<dynamic>? ?? [];
+    return list
+        .whereType<Map<String, dynamic>>()
+        .map(_v1ToSummary)
+        .where((m) => m.id.isNotEmpty)
+        .toList();
+  }
+
+  Future<MangaDetail> _v1ListGetDetails(
+    String mangaId,
+    List<String> langs,
+  ) async {
+    final detailUri = SecurityGuard.validateExternalUrl(
+      '$_v1ApiOrigin/manga/detail/$mangaId',
+    );
+    final chUri = SecurityGuard.validateExternalUrl(
+      '$_v1ApiOrigin/chapter/$mangaId/list?page=1&page_size=300',
+    );
+    final results = await Future.wait([
+      AppHttpClient.instance.client
+          .get(detailUri, headers: _v1Headers)
+          .timeout(_timeout),
+      AppHttpClient.instance.client
+          .get(chUri, headers: _v1Headers)
+          .timeout(_timeout),
+    ]);
+    if (results[0].statusCode != 200) {
+      throw Exception('${config.name} API detail HTTP ${results[0].statusCode}');
+    }
+    final detailData =
+        (jsonDecode(results[0].body) as Map<String, dynamic>)['data']
+            as Map<String, dynamic>? ??
+            {};
+    final chList = results[1].statusCode == 200
+        ? ((jsonDecode(results[1].body) as Map<String, dynamic>)['data']
+                as List<dynamic>? ??
+            [])
+        : const [];
+
+    final taxonomy = detailData['taxonomy'] as Map<String, dynamic>?;
+    final formats = _v1TaxonomyNames(taxonomy, 'Format');
+    final genres = _v1TaxonomyNames(taxonomy, 'Genre');
+    final authors = _v1TaxonomyNames(taxonomy, 'Author');
+    final rawCover =
+        (detailData['cover_portrait_url']?.toString().isNotEmpty == true)
+            ? detailData['cover_portrait_url']?.toString()
+            : detailData['cover_image_url']?.toString();
+
+    final chapters = <ChapterSummary>[];
+    for (final item in chList.whereType<Map<String, dynamic>>()) {
+      final chId = item['chapter_id']?.toString() ?? '';
+      if (chId.isEmpty) continue;
+      final chNum = (item['chapter_number'] as num?)?.toDouble() ?? 0.0;
+      final numStr = chNum == chNum.roundToDouble()
+          ? chNum.toInt().toString()
+          : chNum.toString();
+      final chTitle = item['chapter_title']?.toString().trim();
+      final rel = item['release_date']?.toString() ?? '';
+      chapters.add(
+        ChapterSummary(
+          id: chId,
+          number: numStr,
+          title: (chTitle != null && chTitle.isNotEmpty)
+              ? chTitle
+              : 'Chapter $numStr',
+          releasedAt: rel.length >= 10 ? rel.substring(0, 10) : null,
+          lang: config.langs.isNotEmpty ? config.langs.first : null,
+        ),
+      );
+    }
+
+    return MangaDetail(
+      id: detailData['manga_id']?.toString() ?? mangaId,
+      sourceId: config.id,
+      sourceName: config.name,
+      title: detailData['title']?.toString().trim() ?? mangaId,
+      coverUrl: _normalizeUrl(rawCover),
+      mangaType: formats.isNotEmpty ? formats.first : 'Unknown',
+      author: authors.isNotEmpty ? authors.first : null,
+      description: detailData['description']?.toString().trim() ??
+          'No synopsis available.',
+      genres: genres,
+      chapters: chapters,
+    );
+  }
+
+  Future<ChapterPages> _v1ListGetChapterPages(
+    String chapterId, {
+    String? mangaId,
+  }) async {
+    final uri = SecurityGuard.validateExternalUrl(
+      '$_v1ApiOrigin/chapter/detail/$chapterId',
+    );
+    final res = await AppHttpClient.instance.client
+        .get(uri, headers: _v1Headers)
+        .timeout(_timeout);
+    if (res.statusCode != 200) {
+      throw Exception('${config.name} API chapter HTTP ${res.statusCode}');
+    }
+    final data = (jsonDecode(res.body) as Map<String, dynamic>)['data']
+            as Map<String, dynamic>? ??
+        {};
+    final baseUrl =
+        (data['base_url']?.toString() ?? '').replaceAll(RegExp(r'/+$'), '');
+    final chObj = data['chapter'] as Map<String, dynamic>? ?? {};
+    final path = chObj['path']?.toString() ?? '';
+    final files = (chObj['data'] as List<dynamic>? ?? []).map((e) => e.toString());
+    final pages = files
+        .map((f) => '$baseUrl$path$f')
+        .where((u) => u.startsWith('http'))
+        .toList();
+    final chNum = (data['chapter_number'] as num?)?.toDouble() ?? 0.0;
+    final numStr = chNum == chNum.roundToDouble()
+        ? chNum.toInt().toString()
+        : chNum.toString();
+    return ChapterPages(
+      chapterId: chapterId,
+      mangaId: data['manga_id']?.toString() ?? mangaId ?? '',
+      sourceId: config.id,
+      title: chNum > 0 ? 'Chapter $numStr' : 'Chapter',
       pages: pages,
     );
   }

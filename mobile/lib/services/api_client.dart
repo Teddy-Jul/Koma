@@ -6,6 +6,7 @@ import '../engine/manga_source.dart';
 import '../engine/webview_fetcher.dart';
 import '../models/manga.dart';
 import 'app_logger.dart';
+import 'local_db.dart';
 
 class MangaListResult {
   final List<MangaSummary> items;
@@ -288,6 +289,8 @@ class ApiClient {
     required String sourceId,
     required String mangaId,
     List<String> langs = const ['id', 'en'],
+    void Function(MangaDetail partial)? onChaptersUpdated,
+    bool forceRefresh = false,
   }) async {
     await SourceRegistry.instance.init();
     final registry = SourceRegistry.instance;
@@ -300,13 +303,36 @@ class ApiClient {
     }
 
     final key = 'detail:$sourceId:$mangaId:${langs.join(',')}';
-    final cached = _detailCache[key];
-    if (cached != null && cached.isValid) return cached.value;
+    if (!forceRefresh) {
+      final cached = _detailCache[key];
+      if (cached != null && cached.isValid) return cached.value;
+      final persisted = await LocalDb.instance.getCachedMangaDetail(
+        sourceId,
+        mangaId,
+        langs,
+      );
+      if (persisted != null) {
+        _detailCache[key] = _CacheEntry(persisted, const Duration(minutes: 10));
+        return persisted;
+      }
+    } else {
+      _detailCache.remove(key);
+      await LocalDb.instance.deleteCachedMangaDetail(sourceId, mangaId, langs);
+    }
 
     try {
-      final detail = await src.getMangaDetails(mangaId, langs);
+      final detail = await src.getMangaDetails(
+        mangaId,
+        langs,
+        onChaptersUpdated: (partial) {
+          _detailCache[key] = _CacheEntry(partial, const Duration(minutes: 10));
+          LocalDb.instance.saveCachedMangaDetail(partial, langs).ignore();
+          onChaptersUpdated?.call(partial);
+        },
+      );
       registry.breaker.recordSuccess(sourceId);
       _detailCache[key] = _CacheEntry(detail, const Duration(minutes: 10));
+      LocalDb.instance.saveCachedMangaDetail(detail, langs).ignore();
       return detail;
     } catch (e) {
       registry.breaker.recordFailure(sourceId, e.toString());

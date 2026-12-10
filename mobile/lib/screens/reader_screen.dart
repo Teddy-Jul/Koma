@@ -39,6 +39,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
   bool _advancingChapter = false;
   String? _preloadedChapterId;
   String? _error;
+  Map<String, int> _readChapterTimestamps = {};
+  double _bottomOverscroll = 0.0;
+  DateTime? _reachedBottomAt;
 
   @override
   void initState() {
@@ -79,6 +82,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
         readAt: DateTime.now().millisecondsSinceEpoch,
       ),
     );
+    final readTimestamps = await LocalDb.instance.getReadChapterTimestamps(
+      widget.sourceId,
+      widget.mangaId,
+    );
+    if (mounted) {
+      setState(() => _readChapterTimestamps = readTimestamps);
+    }
 
     try {
       final data = await ApiClient.instance.getChapterPages(
@@ -132,15 +142,155 @@ class _ReaderScreenState extends State<ReaderScreen> {
         .ignore();
   }
 
-  void _goRelativeChapter(int delta) {
-    final target = _adjacentChapter(delta);
-    if (target == null) return;
+  String _chapterLabel(ChapterSummary ch) {
+    final title = ch.title?.trim() ?? '';
+    return title.isNotEmpty ? title : 'Ch. ${ch.number}';
+  }
+
+  void _goToChapter(ChapterSummary target) {
+    if (target.id == _currentChapter.id) return;
     setState(() {
       _currentChapter = target;
       _advancingChapter = true;
+      _bottomOverscroll = 0.0;
+      _reachedBottomAt = null;
     });
     if (_scrollCtrl.hasClients) _scrollCtrl.jumpTo(0);
     _loadPages();
+  }
+
+  void _goRelativeChapter(int delta) {
+    final target = _adjacentChapter(delta);
+    if (target == null) return;
+    _goToChapter(target);
+  }
+
+  void _showChapterPicker() {
+    final sorted = List<ChapterSummary>.from(widget.allChapters)
+      ..sort((a, b) {
+        final na = double.tryParse(a.number) ?? -1.0;
+        final nb = double.tryParse(b.number) ?? -1.0;
+        return nb.compareTo(na);
+      });
+    final currentIdx = sorted.indexWhere((c) => c.id == _currentChapter.id);
+    const itemHeight = 56.0;
+    final initialOffset =
+        currentIdx > 2 ? (currentIdx - 2) * itemHeight : 0.0;
+    final sheetScrollCtrl = ScrollController(initialScrollOffset: initialOffset);
+
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF14181E),
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: SizedBox(
+            height: MediaQuery.of(ctx).size.height * 0.65,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Chapters (${sorted.length})',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close, color: Colors.white70),
+                        onPressed: () => Navigator.of(ctx).pop(),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1, color: Colors.white12),
+                Expanded(
+                  child: ListView.builder(
+                    controller: sheetScrollCtrl,
+                    itemExtent: itemHeight,
+                    itemCount: sorted.length,
+                    itemBuilder: (_, index) {
+                      final ch = sorted[index];
+                      final isCurrent = ch.id == _currentChapter.id;
+                      final readAt = _readChapterTimestamps[ch.id];
+                      final isRead = readAt != null;
+                      final readLabel = (readAt != null && readAt > 0)
+                          ? 'Read ${LocalDb.formatReadAt(readAt)}'
+                          : null;
+                      final subtitleParts = [
+                        if (ch.releasedAt != null) ch.releasedAt!,
+                        if (readLabel != null) readLabel,
+                      ];
+                      final label = _chapterLabel(ch);
+                      return ListTile(
+                        dense: true,
+                        selected: isCurrent,
+                        selectedTileColor: Theme.of(context)
+                            .colorScheme
+                            .primary
+                            .withValues(alpha: 0.16),
+                        title: Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: isCurrent
+                                ? Theme.of(context).colorScheme.primary
+                                : (isRead ? Colors.grey.shade500 : Colors.white),
+                            fontWeight: isCurrent
+                                ? FontWeight.w700
+                                : (isRead ? FontWeight.w400 : FontWeight.w500),
+                          ),
+                        ),
+                        subtitle: subtitleParts.isNotEmpty
+                            ? Text(
+                                subtitleParts.join(' • '),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: isRead && !isCurrent
+                                      ? Colors.grey.shade600
+                                      : Colors.white54,
+                                  fontSize: 12,
+                                ),
+                              )
+                            : null,
+                        trailing: isCurrent
+                            ? Icon(
+                                Icons.play_arrow,
+                                size: 18,
+                                color: Theme.of(context).colorScheme.primary,
+                              )
+                            : (isRead
+                                ? Icon(
+                                    Icons.check,
+                                    size: 18,
+                                    color: Colors.grey.shade500,
+                                  )
+                                : null),
+                        onTap: () {
+                          Navigator.of(ctx).pop();
+                          _goToChapter(ch);
+                        },
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    ).whenComplete(sheetScrollCtrl.dispose);
   }
 
   @override
@@ -171,7 +321,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                       ),
                       Expanded(
                         child: Text(
-                          '${widget.mangaTitle} • Ch. ${_currentChapter.number}',
+                          '${widget.mangaTitle} • ${_chapterLabel(_currentChapter)}',
                           style: const TextStyle(
                             color: Colors.white,
                             fontWeight: FontWeight.w600,
@@ -220,14 +370,42 @@ class _ReaderScreenState extends State<ReaderScreen> {
                         label: const Text('Prev'),
                       ),
                       Expanded(
-                        child: Text(
-                          'Ch. ${_currentChapter.number} • ${_pages?.pages.length ?? 0} pages',
-                          textAlign: TextAlign.center,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w600,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: widget.allChapters.isEmpty
+                              ? null
+                              : _showChapterPicker,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 8,
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    '${_chapterLabel(_currentChapter)} • ${_pages?.pages.length ?? 0} pages',
+                                    textAlign: TextAlign.center,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                if (widget.allChapters.isNotEmpty) ...[
+                                  const SizedBox(width: 4),
+                                  const Icon(
+                                    Icons.keyboard_arrow_up,
+                                    size: 18,
+                                    color: Colors.white70,
+                                  ),
+                                ],
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -294,13 +472,33 @@ class _ReaderScreenState extends State<ReaderScreen> {
               metrics.pixels >= metrics.maxScrollExtent * 0.75) {
             _preloadNextChapter();
           }
-          if (notification is OverscrollNotification &&
-              notification.overscroll > 28 &&
-              metrics.pixels >= metrics.maxScrollExtent - 4 &&
+          final atBottom = metrics.maxScrollExtent > 0 &&
+              metrics.pixels >= metrics.maxScrollExtent - 4;
+          if (!atBottom) {
+            _bottomOverscroll = 0.0;
+            _reachedBottomAt = null;
+          } else {
+            _reachedBottomAt ??= DateTime.now();
+          }
+          if (notification is ScrollEndNotification) {
+            _bottomOverscroll = 0.0;
+          } else if (notification is OverscrollNotification &&
+              atBottom &&
+              notification.dragDetails != null &&
+              notification.overscroll > 0 &&
               nextCh != null &&
               !_advancingChapter &&
               !_loading) {
-            _goRelativeChapter(1);
+            final settled = _reachedBottomAt != null &&
+                DateTime.now().difference(_reachedBottomAt!).inMilliseconds >=
+                    400;
+            if (settled) {
+              _bottomOverscroll += notification.overscroll;
+              if (_bottomOverscroll >= 120) {
+                _bottomOverscroll = 0.0;
+                _goRelativeChapter(1);
+              }
+            }
           }
           return false;
         },
@@ -325,7 +523,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   child: Column(
                     children: [
                       Text(
-                        'End of Chapter ${_currentChapter.number}',
+                        'End of ${_chapterLabel(_currentChapter)}',
                         style: const TextStyle(
                           color: Colors.white70,
                           fontSize: 14,
@@ -338,7 +536,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                           onPressed: () => _goRelativeChapter(1),
                           icon: const Icon(Icons.arrow_downward),
                           label: Text(
-                            'Scroll down or tap for Chapter ${nextCh.number}',
+                            'Pull at bottom or tap for ${_chapterLabel(nextCh)}',
                           ),
                         )
                       else

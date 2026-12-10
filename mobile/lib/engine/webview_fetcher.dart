@@ -60,10 +60,16 @@ class WebViewFetcher {
   Future<String?> fetchRenderedHtml(
     String url, {
     Duration timeout = const Duration(seconds: 15),
-    Duration waitAfterLoad = const Duration(milliseconds: 1200),
+    Duration waitAfterLoad = const Duration(milliseconds: 500),
+    Duration maxContentWait = const Duration(seconds: 5),
   }) {
     final task = _queue.then(
-      (_) => _runFetch(url, timeout: timeout, waitAfterLoad: waitAfterLoad),
+      (_) => _runFetch(
+        url,
+        timeout: timeout,
+        waitAfterLoad: waitAfterLoad,
+        maxContentWait: maxContentWait,
+      ),
     );
     // Keep queue moving even if one request throws
     _queue = task.then((_) {}, onError: (_) {});
@@ -74,6 +80,7 @@ class WebViewFetcher {
     String url, {
     required Duration timeout,
     required Duration waitAfterLoad,
+    required Duration maxContentWait,
   }) async {
     if (!isSupported) return null;
     final uri = SecurityGuard.validateExternalUrl(url);
@@ -120,6 +127,15 @@ class WebViewFetcher {
       await ctrl.loadRequest(uri);
       await loadCompleter.future.timeout(timeout, onTimeout: () {});
       await Future<void>.delayed(waitAfterLoad);
+      final deadline = DateTime.now().add(maxContentWait);
+      while (DateTime.now().isBefore(deadline)) {
+        final countRaw = await ctrl.runJavaScriptReturningResult(
+          "document.querySelectorAll('a[href*=\"/series/\"], a[href*=\"/manga/\"], a[href*=\"/komik/\"], a[href*=\"/comic/\"], a[href*=\"/title/\"], a[href*=\"/chapter\"], main img, article img').length",
+        );
+        final count = int.tryParse(countRaw.toString()) ?? 0;
+        if (count >= 5) break;
+        await Future<void>.delayed(const Duration(milliseconds: 450));
+      }
       final raw = await ctrl.runJavaScriptReturningResult(
         'document.documentElement.outerHTML',
       );

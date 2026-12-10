@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
@@ -14,6 +16,7 @@ class LocalDb {
   bool _dbUnavailable = false;
   final Map<String, String> _fallbackSettings = {};
   final List<Map<String, dynamic>> _fallbackLogs = [];
+  final Map<String, MangaDetail> _fallbackDetailCache = {};
 
   Future<Database?> get db async {
     if (_db != null) return _db!;
@@ -22,7 +25,7 @@ class LocalDb {
       final dbPath = await getDatabasesPath();
       _db = await openDatabase(
         p.join(dbPath, 'komik_reader.db'),
-        version: 3,
+        version: 4,
         onCreate: (db, version) async => _ensureTables(db),
         onUpgrade: (db, oldVersion, newVersion) async => _ensureTables(db),
       );
@@ -97,6 +100,17 @@ class LocalDb {
         chapter_id TEXT NOT NULL,
         read_at INTEGER NOT NULL,
         PRIMARY KEY (source_id, manga_id, chapter_id)
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS manga_detail_cache (
+        source_id TEXT NOT NULL,
+        manga_id TEXT NOT NULL,
+        langs TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (source_id, manga_id, langs)
       )
     ''');
   }
@@ -187,16 +201,103 @@ class LocalDb {
     libraryRevision.value++;
   }
 
-  Future<Set<String>> getReadChapterIds(String sourceId, String mangaId) async {
+  static String formatReadAt(int millis) {
+    if (millis <= 0) return '';
+    final dt = DateTime.fromMillisecondsSinceEpoch(millis).toLocal();
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mm = dt.minute.toString().padLeft(2, '0');
+    return '${dt.day} ${months[dt.month - 1]} ${dt.year}, $hh:$mm';
+  }
+
+  Future<Map<String, int>> getReadChapterTimestamps(
+    String sourceId,
+    String mangaId,
+  ) async {
     final database = await db;
     if (database == null) return {};
     final rows = await database.query(
       'read_chapters',
-      columns: ['chapter_id'],
+      columns: ['chapter_id', 'read_at'],
       where: 'source_id = ? AND manga_id = ?',
       whereArgs: [sourceId, mangaId],
     );
-    return rows.map((r) => r['chapter_id'] as String).toSet();
+    return {
+      for (final r in rows)
+        r['chapter_id'] as String: (r['read_at'] as int?) ?? 0,
+    };
+  }
+
+  Future<Set<String>> getReadChapterIds(String sourceId, String mangaId) async {
+    final map = await getReadChapterTimestamps(sourceId, mangaId);
+    return map.keys.toSet();
+  }
+
+  Future<void> saveCachedMangaDetail(
+    MangaDetail detail,
+    List<String> langs,
+  ) async {
+    final langKey = langs.join(',');
+    _fallbackDetailCache['${detail.sourceId}:${detail.id}:$langKey'] = detail;
+    final database = await db;
+    if (database == null) return;
+    await database.insert(
+      'manga_detail_cache',
+      {
+        'source_id': detail.sourceId,
+        'manga_id': detail.id,
+        'langs': langKey,
+        'payload_json': jsonEncode(detail.toJson()),
+        'updated_at': DateTime.now().millisecondsSinceEpoch,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<MangaDetail?> getCachedMangaDetail(
+    String sourceId,
+    String mangaId,
+    List<String> langs,
+  ) async {
+    final langKey = langs.join(',');
+    final database = await db;
+    if (database == null) {
+      return _fallbackDetailCache['$sourceId:$mangaId:$langKey'];
+    }
+    final rows = await database.query(
+      'manga_detail_cache',
+      columns: ['payload_json'],
+      where: 'source_id = ? AND manga_id = ? AND langs = ?',
+      whereArgs: [sourceId, mangaId, langKey],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(rows.first['payload_json'] as String);
+      if (decoded is Map<String, dynamic>) {
+        return MangaDetail.fromJson(decoded);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<void> deleteCachedMangaDetail(
+    String sourceId,
+    String mangaId,
+    List<String> langs,
+  ) async {
+    final langKey = langs.join(',');
+    _fallbackDetailCache.remove('$sourceId:$mangaId:$langKey');
+    final database = await db;
+    if (database == null) return;
+    await database.delete(
+      'manga_detail_cache',
+      where: 'source_id = ? AND manga_id = ? AND langs = ?',
+      whereArgs: [sourceId, mangaId, langKey],
+    );
   }
 
   Future<void> markChapterRead(

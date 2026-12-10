@@ -101,6 +101,14 @@ class ChapterSummary {
       lang: json['lang'] as String?,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'number': number,
+        if (title != null) 'title': title,
+        if (releasedAt != null) 'released_at': releasedAt,
+        if (lang != null) 'lang': lang,
+      };
 }
 
 class MangaDetail {
@@ -149,6 +157,20 @@ class MangaDetail {
           .toList(),
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'source_id': sourceId,
+        'source_name': sourceName,
+        'title': title,
+        'cover_url': coverUrl,
+        'manga_type': mangaType,
+        if (status != null) 'status': status,
+        if (author != null) 'author': author,
+        'description': description,
+        'genres': genres,
+        'chapters': chapters.map((c) => c.toJson()).toList(),
+      };
 }
 
 class ChapterPages {

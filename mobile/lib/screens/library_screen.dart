@@ -315,8 +315,10 @@ class _LibraryScreenState extends State<LibraryScreen>
         final h = _history[idx];
         final key = _itemKey(h.sourceId, h.mangaId);
         final selected = _selectedKeys.contains(key);
+        final when = LocalDb.formatReadAt(h.readAt);
         return ListTile(
           selected: selected,
+          isThreeLine: when.isNotEmpty,
           leading: ClipRRect(
             borderRadius: BorderRadius.circular(6),
             child: SizedBox(
@@ -333,7 +335,11 @@ class _LibraryScreenState extends State<LibraryScreen>
             ),
           ),
           title: Text(h.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-          subtitle: Text('${h.sourceName} • Last read: Ch. ${h.chapterNumber}'),
+          subtitle: Text(
+            when.isNotEmpty
+                ? '${h.sourceName} • Ch. ${h.chapterNumber}\n$when'
+                : '${h.sourceName} • Last read: Ch. ${h.chapterNumber}',
+          ),
           trailing: _selecting
               ? Checkbox(
                   value: selected,

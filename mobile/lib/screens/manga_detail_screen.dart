@@ -34,9 +34,12 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
   late List<SourceMatch> _alternatives;
   MangaDetail? _detail;
   HistoryItem? _history;
-  Set<String> _readChapterIds = {};
+  Map<String, int> _readChapterTimestamps = {};
   bool _chaptersNewestFirst = true;
   bool _loading = true;
+  bool _refreshing = false;
+  bool _streamingChapters = false;
+  int _loadGen = 0;
   bool _bookmarked = false;
   String? _error;
 
@@ -49,9 +52,43 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
     _load();
   }
 
-  Future<void> _load() async {
+  MangaDetail _mergeDetailChapters(MangaDetail incoming, MangaDetail? existing) {
+    if (existing == null || existing.chapters.isEmpty) return incoming;
+    final byId = <String, ChapterSummary>{
+      for (final ch in existing.chapters) ch.id: ch,
+      for (final ch in incoming.chapters) ch.id: ch,
+    };
+    final merged = byId.values.toList()
+      ..sort((a, b) {
+        final na = double.tryParse(a.number) ?? -1;
+        final nb = double.tryParse(b.number) ?? -1;
+        return nb.compareTo(na);
+      });
+    return MangaDetail(
+      id: incoming.id,
+      sourceId: incoming.sourceId,
+      sourceName: incoming.sourceName,
+      title: incoming.title,
+      coverUrl: incoming.coverUrl,
+      mangaType: incoming.mangaType,
+      status: incoming.status,
+      author: incoming.author,
+      description: incoming.description,
+      genres: incoming.genres,
+      chapters: merged,
+    );
+  }
+
+  Future<void> _load({bool forceRefresh = false}) async {
+    final gen = ++_loadGen;
+    final previousDetail = forceRefresh ? _detail : null;
     setState(() {
-      _loading = true;
+      if (_detail == null) {
+        _loading = true;
+      } else {
+        _refreshing = true;
+      }
+      _streamingChapters = false;
       _error = null;
     });
     try {
@@ -59,7 +96,25 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
         sourceId: _activeSourceId,
         mangaId: _activeMangaId,
         langs: widget.langs,
+        forceRefresh: forceRefresh,
+        onChaptersUpdated: (partial) {
+          if (mounted && gen == _loadGen) {
+            final merged = _mergeDetailChapters(partial, previousDetail);
+            setState(() {
+              _detail = merged;
+              _streamingChapters = true;
+            });
+            Future<void>.delayed(const Duration(seconds: 2), () {
+              if (mounted &&
+                  gen == _loadGen &&
+                  _detail?.chapters.length == merged.chapters.length) {
+                setState(() => _streamingChapters = false);
+              }
+            });
+          }
+        },
       );
+      if (!mounted || gen != _loadGen) return;
       final isBm = await LocalDb.instance.isBookmarked(
         _activeSourceId,
         _activeMangaId,
@@ -68,17 +123,19 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
         _activeSourceId,
         _activeMangaId,
       );
-      final readIds = await LocalDb.instance.getReadChapterIds(
+      final readTimestamps = await LocalDb.instance.getReadChapterTimestamps(
         _activeSourceId,
         _activeMangaId,
       );
-      if (mounted) {
+      if (mounted && gen == _loadGen) {
+        final merged = _mergeDetailChapters(detail, previousDetail);
         setState(() {
-          _detail = detail;
+          _detail = merged;
           _bookmarked = isBm;
           _history = hist;
-          _readChapterIds = readIds;
+          _readChapterTimestamps = readTimestamps;
           _loading = false;
+          _refreshing = false;
         });
         if (isBm && detail.chapters.isNotEmpty) {
           final latest = detail.chapters.first;
@@ -99,10 +156,11 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
         _refreshCrossSourceMatches(detail);
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && gen == _loadGen) {
         setState(() {
           _error = e.toString();
           _loading = false;
+          _refreshing = false;
         });
       }
     }
@@ -230,10 +288,10 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
 
     if (action == 'read') {
       await LocalDb.instance.markChapterRead(d.sourceId, d.id, ch.id);
-      setState(() => _readChapterIds.add(ch.id));
+      setState(() => _readChapterTimestamps[ch.id] = DateTime.now().millisecondsSinceEpoch);
     } else if (action == 'unread') {
       await LocalDb.instance.markChapterUnread(d.sourceId, d.id, ch.id);
-      setState(() => _readChapterIds.remove(ch.id));
+      setState(() => _readChapterTimestamps.remove(ch.id));
     } else if (action == 'mark_prev') {
       final targetNum = double.tryParse(ch.number) ?? 0.0;
       final prevIds = allChapters
@@ -261,7 +319,14 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
       );
       if (confirmed == true && mounted) {
         await LocalDb.instance.markChaptersRead(d.sourceId, d.id, prevIds);
-        setState(() => _readChapterIds.addAll(prevIds));
+        final now = DateTime.now().millisecondsSinceEpoch;
+        if (mounted) {
+          setState(() {
+            for (final id in prevIds) {
+              _readChapterTimestamps[id] = now;
+            }
+          });
+        }
       }
     }
   }
@@ -283,11 +348,12 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
       ),
     );
     final hist = await LocalDb.instance.getHistoryForManga(d.sourceId, d.id);
-    final readIds = await LocalDb.instance.getReadChapterIds(d.sourceId, d.id);
+    final readTimestamps =
+        await LocalDb.instance.getReadChapterTimestamps(d.sourceId, d.id);
     if (mounted) {
       setState(() {
         _history = hist;
-        _readChapterIds = readIds;
+        _readChapterTimestamps = readTimestamps;
       });
     }
   }
@@ -298,10 +364,28 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
         ? _detail!.coverUrl
         : widget.initialCover;
 
+    final rawTitle = _detail?.title ?? widget.initialTitle;
+    final displayTitle = (rawTitle.contains('title_no=') ||
+            (rawTitle.contains('/') && widget.initialTitle.isNotEmpty))
+        ? widget.initialTitle
+        : rawTitle;
+
     return Scaffold(
       appBar: AppBar(
-        title: Text(_detail?.title ?? widget.initialTitle),
+        title: Text(displayTitle),
         actions: [
+          IconButton(
+            icon: _refreshing
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.refresh),
+            tooltip: 'Refresh Chapters',
+            onPressed:
+                (_loading || _refreshing) ? null : () => _load(forceRefresh: true),
+          ),
           IconButton(
             icon: Icon(_bookmarked ? Icons.bookmark : Icons.bookmark_border),
             onPressed: _detail == null ? null : _toggleBookmark,
@@ -320,7 +404,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
                         Text(_error!, textAlign: TextAlign.center),
                         const SizedBox(height: 12),
                         FilledButton(
-                          onPressed: _load,
+                          onPressed: () => _load(forceRefresh: true),
                           child: const Text('Retry'),
                         ),
                       ],
@@ -334,9 +418,11 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
   Widget _buildDetail(String coverUrl) {
     final d = _detail!;
     final headers = ApiClient.instance.imageHeadersFor(_activeSourceId);
-    return ListView(
-      padding: const EdgeInsets.all(14),
-      children: [
+    return RefreshIndicator(
+      onRefresh: () => _load(forceRefresh: true),
+      child: ListView(
+        padding: const EdgeInsets.all(14),
+        children: [
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -362,7 +448,11 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    d.title,
+                    (d.title.contains('title_no=') ||
+                            (d.title.contains('/') &&
+                                widget.initialTitle.isNotEmpty))
+                        ? widget.initialTitle
+                        : d.title,
                     style: const TextStyle(
                       fontSize: 18,
                       fontWeight: FontWeight.bold,
@@ -439,9 +529,21 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              'Chapters (${d.chapters.length})',
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            Row(
+              children: [
+                Text(
+                  'Chapters (${d.chapters.length})',
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+                if (_streamingChapters || _refreshing) ...[
+                  const SizedBox(width: 8),
+                  const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                ],
+              ],
             ),
             TextButton.icon(
               onPressed: () => setState(
@@ -465,26 +567,39 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
           return sorted;
         })().map((ch) {
           final baseLabel = 'Chapter ${ch.number}';
-          final extra = (ch.title != null &&
+          final useAuthorTitle = ch.id.contains('episode_no=') &&
+              ch.title != null &&
+              ch.title!.trim().isNotEmpty;
+          final extra = (!useAuthorTitle &&
+                  ch.title != null &&
                   ch.title!.trim().isNotEmpty &&
                   ch.title!.trim().toLowerCase() != baseLabel.toLowerCase())
               ? ' - ${ch.title}'
               : '';
-          final isRead =
-              _readChapterIds.contains(ch.id) || _history?.chapterId == ch.id;
+          final displayTitle =
+              useAuthorTitle ? ch.title!.trim() : '$baseLabel$extra';
+          final readAt = _readChapterTimestamps[ch.id] ??
+              (_history?.chapterId == ch.id ? _history!.readAt : null);
+          final isRead = readAt != null;
+          final readLabel = (readAt != null && readAt > 0)
+              ? 'Read ${LocalDb.formatReadAt(readAt)}'
+              : null;
           return ListTile(
             contentPadding: EdgeInsets.zero,
             title: Text(
-              '$baseLabel$extra',
+              displayTitle,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: isRead ? TextStyle(color: Colors.grey.shade500) : null,
             ),
-            subtitle: ch.releasedAt != null || ch.lang != null
+            subtitle: (ch.releasedAt != null ||
+                    ch.lang != null ||
+                    readLabel != null)
                 ? Text(
                     [
                       if (ch.lang != null) ch.lang!.toUpperCase(),
                       if (ch.releasedAt != null) ch.releasedAt!,
+                      if (readLabel != null) readLabel,
                     ].join(' • '),
                     style: TextStyle(
                       fontSize: 12,
@@ -502,6 +617,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
           );
         }),
       ],
+      ),
     );
   }
 }

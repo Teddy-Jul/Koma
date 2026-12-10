@@ -14,7 +14,11 @@ abstract class MangaSource {
 
   Future<List<MangaSummary>> getLatest(int page, List<String> langs);
   Future<List<MangaSummary>> search(String query, int page, List<String> langs);
-  Future<MangaDetail> getMangaDetails(String mangaId, List<String> langs);
+  Future<MangaDetail> getMangaDetails(
+    String mangaId,
+    List<String> langs, {
+    void Function(MangaDetail partial)? onChaptersUpdated,
+  });
   Future<ChapterPages> getChapterPages(String chapterId, {String? mangaId});
 }
 
