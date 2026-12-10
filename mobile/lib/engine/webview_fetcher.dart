@@ -40,6 +40,18 @@ class WebViewFetcher {
     }
   }
 
+  Future<void> clearAllCookies() async {
+    if (kIsWeb) return;
+    try {
+      await WebViewCookieManager().clearCookies();
+    } catch (_) {}
+    if (Platform.isAndroid) {
+      try {
+        await _cookieChannel.invokeMethod<bool>('clearCookies');
+      } catch (_) {}
+    }
+  }
+
   bool get isSupported =>
       !kIsWeb &&
       (Platform.isAndroid || Platform.isIOS) &&
@@ -76,6 +88,9 @@ class WebViewFetcher {
       ..setUserAgent(sharedUserAgent)
       ..setNavigationDelegate(
         NavigationDelegate(
+          onNavigationRequest: (req) => SecurityGuard.isSafeNavigationUrl(req.url)
+              ? NavigationDecision.navigate
+              : NavigationDecision.prevent,
           onPageFinished: (_) {
             if (!loadCompleter.isCompleted) loadCompleter.complete();
           },

@@ -3,27 +3,9 @@ import 'package:flutter/foundation.dart';
 import '../engine/compare.dart';
 import '../engine/custom_source.dart';
 import '../engine/manga_source.dart';
+import '../engine/webview_fetcher.dart';
 import '../models/manga.dart';
 import 'app_logger.dart';
-import 'local_db.dart';
-
-class CatalogSourceItem {
-  final String id;
-  final String name;
-  final String baseUrl;
-  final List<String> langs;
-  final String description;
-  final bool installed;
-
-  const CatalogSourceItem({
-    required this.id,
-    required this.name,
-    required this.baseUrl,
-    required this.langs,
-    required this.description,
-    required this.installed,
-  });
-}
 
 class MangaListResult {
   final List<MangaSummary> items;
@@ -46,6 +28,7 @@ class ApiClient {
   static final ApiClient instance = ApiClient._();
 
   final ValueNotifier<int> sourcesRevision = ValueNotifier<int>(0);
+  final ValueNotifier<int> langsRevision = ValueNotifier<int>(0);
   final Map<String, _CacheEntry<List<MangaSummary>>> _listCache = {};
   final Map<String, _CacheEntry<MangaDetail>> _detailCache = {};
   final Map<String, _CacheEntry<ChapterPages>> _pagesCache = {};
@@ -65,55 +48,18 @@ class ApiClient {
     SourceRegistry.instance.breaker.recordSuccess(sourceId);
   }
 
+  Future<void> clearAllCookies() async {
+    await WebViewFetcher.instance.clearAllCookies();
+    SourceRegistry.instance.clearAllCachedCookies();
+    _listCache.clear();
+    _detailCache.clear();
+    _pagesCache.clear();
+    AppLogger.instance.info('PRIVACY', 'Cleared all WebView and source cookies');
+  }
+
   Future<List<SourceStatusInfo>> getSources() async {
     await SourceRegistry.instance.init();
     return SourceRegistry.instance.listInfos();
-  }
-
-  Future<List<CatalogSourceItem>> getCatalog({bool refresh = false}) async {
-    await SourceRegistry.instance.init();
-    if (refresh) {
-      await SourceRegistry.instance.refreshRemoteCatalog();
-    }
-    return SourceRegistry.instance
-        .getCatalog()
-        .map(
-          (cfg) => CatalogSourceItem(
-            id: cfg.id,
-            name: cfg.name,
-            baseUrl: cfg.baseUrl,
-            langs: cfg.langs,
-            description: cfg.description,
-            installed: SourceRegistry.instance.isInstalled(cfg.id),
-          ),
-        )
-        .toList();
-  }
-
-  Future<void> addExtensionRepo(String repoUrl) async {
-    final uri = repoUrl.trim();
-    if (uri.isEmpty) return;
-    final existing = await LocalDb.instance.getSetting('extension_repos', '');
-    final list = existing
-        .split(',')
-        .map((s) => s.trim())
-        .where((s) => s.isNotEmpty)
-        .toSet();
-    list.add(uri);
-    await LocalDb.instance.setSetting('extension_repos', list.join(','));
-    await SourceRegistry.instance.refreshRemoteCatalog();
-    sourcesRevision.value++;
-    AppLogger.instance.info('REPO', 'Added extension repo: $uri');
-  }
-
-  Future<void> installCatalogSource(String id) async {
-    final cfg = SourceRegistry.instance.getCatalog().firstWhere(
-          (c) => c.id == id,
-          orElse: () => throw Exception('Catalog source not found: $id'),
-        );
-    await SourceRegistry.instance.installCustom(cfg);
-    sourcesRevision.value++;
-    AppLogger.instance.info('SOURCES', 'Installed source: ${cfg.name}');
   }
 
   Future<void> addCustomUrl({
@@ -127,20 +73,11 @@ class ApiClient {
       name: name,
       langs: langs,
     );
-    // If this domain matches a known catalog source, use its tuned selectors
-    // instead of creating a duplicate entry.
-    final host = Uri.tryParse(cfg.baseUrl)?.host.replaceFirst('www.', '') ?? '';
-    final catalogMatch = SourceRegistry.instance.getCatalog().where((c) {
-      final cHost = Uri.tryParse(c.baseUrl)?.host.replaceFirst('www.', '') ?? '';
-      return cHost.isNotEmpty && cHost == host;
-    }).toList();
-
-    final finalCfg = catalogMatch.isNotEmpty ? catalogMatch.first : cfg;
-    await SourceRegistry.instance.installCustom(finalCfg);
+    await SourceRegistry.instance.installCustom(cfg);
     sourcesRevision.value++;
     AppLogger.instance.info(
       'SOURCES',
-      'Added custom site: ${finalCfg.name} (${finalCfg.preset.name})',
+      'Added custom site: ${cfg.name} (${cfg.preset.name})',
     );
   }
 

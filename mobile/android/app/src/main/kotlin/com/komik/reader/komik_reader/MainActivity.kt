@@ -24,12 +24,19 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 if (call.method == "getCookies") {
                     val url = call.argument<String>("url")
-                    if (url != null) {
+                    val parsed = if (url != null) Uri.parse(url) else null
+                    val scheme = parsed?.scheme?.lowercase()
+                    if (parsed != null && (scheme == "http" || scheme == "https") && !parsed.host.isNullOrEmpty()) {
                         CookieManager.getInstance().flush()
                         val cookie = CookieManager.getInstance().getCookie(url)
                         result.success(cookie ?: "")
                     } else {
                         result.success("")
+                    }
+                } else if (call.method == "clearCookies") {
+                    CookieManager.getInstance().removeAllCookies { _ ->
+                        CookieManager.getInstance().flush()
+                        result.success(true)
                     }
                 } else {
                     result.notImplemented()

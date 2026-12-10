@@ -35,11 +35,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _scrollCtrl.addListener(_onScroll);
     _initAndLoad();
     ApiClient.instance.sourcesRevision.addListener(_onSourcesChanged);
+    ApiClient.instance.langsRevision.addListener(_onLangsChanged);
   }
 
   @override
   void dispose() {
     ApiClient.instance.sourcesRevision.removeListener(_onSourcesChanged);
+    ApiClient.instance.langsRevision.removeListener(_onLangsChanged);
     _scrollCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
@@ -58,6 +60,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   void _onSourcesChanged() {
     _loadSources().then((_) => _loadManga());
+  }
+
+  void _onLangsChanged() {
+    _initAndLoad();
   }
 
   Future<void> _initAndLoad() async {
@@ -131,6 +137,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
           _loading = false;
           _hasMore = result.items.isNotEmpty;
         });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted &&
+              _scrollCtrl.hasClients &&
+              _scrollCtrl.position.maxScrollExtent <= 0 &&
+              _hasMore &&
+              !_loadingMore) {
+            _loadMoreManga();
+          }
+        });
       }
     } catch (e) {
       if (mounted) {
@@ -176,18 +191,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
-  Future<void> _toggleLang(String lang) async {
-    final next = List<String>.from(_selectedLangs);
-    if (next.contains(lang)) {
-      if (next.length > 1) next.remove(lang);
-    } else {
-      next.add(lang);
-    }
-    setState(() => _selectedLangs = next);
-    await LocalDb.instance.setSetting('langs', next.join(','));
-    await _loadManga();
-  }
-
   void _openFilterSheet() {
     showMangaFilterSheet(
       context: context,
@@ -221,18 +224,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
             tooltip: 'Filters',
             onPressed: _openFilterSheet,
           ),
-          _LangPill(
-            label: 'ID',
-            active: _selectedLangs.contains('id'),
-            onTap: () => _toggleLang('id'),
-          ),
-          const SizedBox(width: 6),
-          _LangPill(
-            label: 'EN',
-            active: _selectedLangs.contains('en'),
-            onTap: () => _toggleLang('en'),
-          ),
-          const SizedBox(width: 12),
         ],
       ),
       body: Column(
@@ -242,6 +233,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             child: TextField(
               controller: _searchCtrl,
               textInputAction: TextInputAction.search,
+              onChanged: (_) => setState(() {}),
               onSubmitted: (_) => _loadManga(),
               decoration: InputDecoration(
                 hintText: _filter.selectedSources.isEmpty
@@ -407,42 +399,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
           ),
       ],
-    );
-  }
-}
-
-class _LangPill extends StatelessWidget {
-  final String label;
-  final bool active;
-  final VoidCallback onTap;
-
-  const _LangPill({
-    required this.label,
-    required this.active,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        decoration: BoxDecoration(
-          color: active ? cs.primaryContainer : cs.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-            color: active ? cs.onPrimaryContainer : cs.onSurfaceVariant,
-          ),
-        ),
-      ),
     );
   }
 }

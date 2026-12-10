@@ -8,7 +8,7 @@ import 'manga_source.dart';
 import 'security.dart';
 import 'webview_fetcher.dart';
 
-enum SitePreset { komiku, mangaStream, madara, inertia, generic }
+enum SitePreset { restApi, htmxArchive, mangaStream, madara, inertia, generic }
 
 class CustomSourceConfig {
   final String id;
@@ -44,10 +44,14 @@ class CustomSourceConfig {
     final rawPreset = map['preset'] as String? ?? 'generic';
     final parts = rawPreset.split('|');
     final presetStr = parts.first;
-    final preset = SitePreset.values.firstWhere(
-      (p) => p.name == presetStr,
-      orElse: () => SitePreset.generic,
-    );
+    final preset = switch (presetStr) {
+      'mangadex' || 'restApi' => SitePreset.restApi,
+      'komiku' || 'htmxArchive' => SitePreset.htmxArchive,
+      _ => SitePreset.values.firstWhere(
+          (p) => p.name == presetStr,
+          orElse: () => SitePreset.generic,
+        ),
+    };
     var parsedSelectors = <String, String>{};
     if (parts.length > 1) {
       try {
@@ -76,10 +80,14 @@ class CustomSourceConfig {
 
   factory CustomSourceConfig.fromJson(Map<String, dynamic> json) {
     final presetStr = json['preset'] as String? ?? 'generic';
-    final preset = SitePreset.values.firstWhere(
-      (p) => p.name == presetStr,
-      orElse: () => SitePreset.generic,
-    );
+    final preset = switch (presetStr) {
+      'mangadex' || 'restApi' => SitePreset.restApi,
+      'komiku' || 'htmxArchive' => SitePreset.htmxArchive,
+      _ => SitePreset.values.firstWhere(
+          (p) => p.name == presetStr,
+          orElse: () => SitePreset.generic,
+        ),
+    };
     final rawSel = json['selectors'] as Map<String, dynamic>? ?? {};
     return CustomSourceConfig(
       id: json['id'] as String? ?? '',
@@ -99,10 +107,10 @@ SitePreset detectSitePreset(String html, String url) {
   if (html.contains('data-page="') || html.contains('title inertia')) {
     return SitePreset.inertia;
   }
-  if (url.contains('komiku') ||
-      html.contains('bgei') ||
-      html.contains('Daftar_Chapter')) {
-    return SitePreset.komiku;
+  if (html.contains('bgei') ||
+      html.contains('Daftar_Chapter') ||
+      html.contains('hx-get=')) {
+    return SitePreset.htmxArchive;
   }
   if (html.contains('listupd') ||
       html.contains('bsx') ||
@@ -193,10 +201,23 @@ Future<CustomSourceConfig> buildCustomConfigFromUrl({
     }
   }
 
-  final preset = detectSitePreset(html, baseUrl);
+  var preset = detectSitePreset(html, baseUrl);
+  final hostClean = parsed.host.replaceFirst('www.', '');
+  if (preset == SitePreset.generic && hostClean.isNotEmpty) {
+    try {
+      final probe = await AppHttpClient.instance.client
+          .get(Uri.parse('https://api.$hostClean/manga?limit=1'))
+          .timeout(const Duration(seconds: 5));
+      if (probe.statusCode == 200) {
+        final decoded = jsonDecode(probe.body);
+        if (decoded is Map<String, dynamic> && decoded['data'] is List) {
+          preset = SitePreset.restApi;
+        }
+      }
+    } catch (_) {}
+  }
   final detectedLangs =
       (langs != null && langs.isNotEmpty) ? langs : detectSiteLangs(html, baseUrl);
-  final hostClean = parsed.host.replaceFirst('www.', '');
   final id = hostClean.replaceAll('.', '-').toLowerCase();
 
   return CustomSourceConfig(
@@ -217,6 +238,11 @@ class CustomSiteSource extends MangaSource {
 
   CustomSiteSource(this.config);
 
+  @override
+  void clearCachedCookies() {
+    _cachedCookie = '';
+  }
+
   String get _base => config.baseUrl.replaceAll(RegExp(r'/+$'), '');
 
   @override
@@ -229,14 +255,45 @@ class CustomSiteSource extends MangaSource {
         enabled: true,
       );
 
+  String get _hostClean {
+    final host = Uri.tryParse(_base)?.host ?? '';
+    return host.replaceFirst(RegExp(r'^www\.'), '');
+  }
+
+  String get _apiOrigin {
+    final custom = config.selectors['apiBase'];
+    if (custom != null && custom.isNotEmpty) {
+      return custom.replaceAll(RegExp(r'/+$'), '');
+    }
+    return _hostClean.isNotEmpty ? 'https://api.$_hostClean' : _base;
+  }
+
+  String get _mdApiBase => _apiOrigin;
+
+  String get _mdCoverBase {
+    final custom = config.selectors['coverBase'];
+    if (custom != null && custom.isNotEmpty) {
+      return custom.replaceAll(RegExp(r'/+$'), '');
+    }
+    return _hostClean.isNotEmpty
+        ? 'https://uploads.$_hostClean/covers'
+        : '$_base/covers';
+  }
+
   @override
-  Map<String, String> get imageHeaders => {
-        'Referer': '$_base/',
-        'User-Agent': _ua,
-        if (_cachedCookie.isNotEmpty) 'Cookie': _cachedCookie,
-      };
+  Map<String, String> get imageHeaders => config.preset == SitePreset.restApi
+      ? {
+          'Referer': '$_base/',
+          'User-Agent': 'KomaReader/1.0',
+        }
+      : {
+          'Referer': '$_base/',
+          'User-Agent': _ua,
+          if (_cachedCookie.isNotEmpty) 'Cookie': _cachedCookie,
+        };
 
   Future<String> _fetchHtml(String url) async {
+    final uri = SecurityGuard.validateExternalUrl(url);
     final cookie = await WebViewFetcher.instance.getCookiesForUrl(url);
     if (cookie.isNotEmpty) _cachedCookie = cookie;
     final headers = {
@@ -245,7 +302,7 @@ class CustomSiteSource extends MangaSource {
     };
     try {
       final res = await AppHttpClient.instance.client
-          .get(Uri.parse(url), headers: headers)
+          .get(uri, headers: headers)
           .timeout(_timeout);
       if (res.statusCode == 200) {
         return utf8.decode(res.bodyBytes, allowMalformed: true);
@@ -267,9 +324,37 @@ class CustomSiteSource extends MangaSource {
 
   String _normalizeUrl(String? url) {
     if (url == null || url.isEmpty) return '';
-    if (url.startsWith('//')) return 'https:$url';
-    if (url.startsWith('/')) return '$_base$url';
-    return url;
+    final normalized = url.trim().replaceAll(' ', '%20');
+    if (normalized.startsWith('//')) return 'https:$normalized';
+    if (normalized.startsWith('/')) return '$_base$normalized';
+    return normalized;
+  }
+
+  bool _isNavOrAd(dynamic el) {
+    var cur = el.parent;
+    while (cur != null) {
+      final tag = (cur.localName ?? '').toString().toLowerCase();
+      if (tag == 'nav' || tag == 'header' || tag == 'footer') return true;
+      final cls = (cur.attributes['class'] ?? '').toString().toLowerCase();
+      if (cls.contains('code-block') ||
+          cls.contains('advertisement') ||
+          RegExp(r'(?:^|\s)ads?(?:\s|$|-)').hasMatch(cls)) {
+        return true;
+      }
+      cur = cur.parent;
+    }
+    return false;
+  }
+
+  bool _isSameHostOrRelative(String href) {
+    if (href.isEmpty || href.startsWith('#')) return false;
+    if (href.startsWith('/')) return true;
+    final uri = Uri.tryParse(href);
+    final baseUri = Uri.tryParse(_base);
+    if (uri == null || baseUri == null || !uri.hasScheme) return false;
+    final h1 = uri.host.replaceFirst('www.', '').toLowerCase();
+    final h2 = baseUri.host.replaceFirst('www.', '').toLowerCase();
+    return h1 == h2;
   }
 
   String _slug(String? href) {
@@ -311,12 +396,12 @@ class CustomSiteSource extends MangaSource {
 
     late String cardSel, linkSel, titleSel, imgSel, chSel;
     switch (config.preset) {
-      case SitePreset.komiku:
+      case SitePreset.htmxArchive:
         cardSel = '.bge, article.ls2, .ls4';
         linkSel = '.kan a, .bgei a, .ls2v a, .ls2j h3 a, a';
         titleSel = '.kan h3, .ls2j h3 a, h3, h4';
         imgSel = '.bgei img, .ls2v img, img';
-        chSel = '.new1 a, .up, .ls2l';
+        chSel = '.new1 a, .ls2l';
         break;
       case SitePreset.mangaStream:
         cardSel = '.bs, .utao .uta';
@@ -332,6 +417,7 @@ class CustomSiteSource extends MangaSource {
         imgSel = 'img';
         chSel = '.chapter-item .chapter a, .latest-chap .chapter a';
         break;
+      case SitePreset.restApi:
       case SitePreset.inertia:
       case SitePreset.generic:
         cardSel =
@@ -423,7 +509,64 @@ class CustomSiteSource extends MangaSource {
           ignoredGenericTitles.contains(title.toLowerCase())) {
         continue;
       }
-      final latestCh = card.querySelector(chSel)?.text.trim();
+      final chEls = card.querySelectorAll(chSel);
+      var rawLatestCh = config.preset == SitePreset.htmxArchive
+          ? (chEls.isNotEmpty ? chEls.last.text.trim() : null)
+          : (chEls.isNotEmpty ? chEls.first.text.trim() : null);
+      if (rawLatestCh == null || rawLatestCh.isEmpty) {
+        final fallbackEl = card.querySelector(
+          'a[href*="chapter"], a[href*="/ch-"], .lsch a, .adds a, .epxs',
+        );
+        rawLatestCh = fallbackEl?.text.trim();
+      }
+      if (rawLatestCh == null || rawLatestCh.isEmpty) {
+        final m = RegExp(
+          r'\b(?:Ch(?:apter)?|Ep(?:isode)?)\.?\s*\d+(?:\.\d+)?\b',
+          caseSensitive: false,
+        ).firstMatch(card.text);
+        rawLatestCh = m?.group(0)?.trim();
+      }
+      final latestCh = rawLatestCh
+          ?.replaceFirst(
+            RegExp(r'^(?:Terbaru|Latest|Awal)\s*:\s*', caseSensitive: false),
+            '',
+          )
+          .trim();
+      var mangaType = 'Unknown';
+      var genres = const <String>[];
+      if (config.preset == SitePreset.htmxArchive) {
+        final typeText =
+            card.querySelector('.tpe1_inf b, .tpe1_inf, .ls2t')?.text ?? '';
+        final lowerType = typeText.toLowerCase();
+        if (lowerType.contains('manhwa')) {
+          mangaType = 'Manhwa';
+        } else if (lowerType.contains('manhua')) {
+          mangaType = 'Manhua';
+        } else if (lowerType.contains('manga')) {
+          mangaType = 'Manga';
+        }
+        final rawGenreText = card.querySelector('.ls2t')?.text.trim() ?? '';
+        final tpeInfText = card.querySelector('.tpe1_inf')?.text.trim() ?? '';
+        final genreSource = rawGenreText.isNotEmpty
+            ? rawGenreText
+            : tpeInfText
+                .replaceFirst(
+                  RegExp(r'^(?:Manga|Manhwa|Manhua)\s*', caseSensitive: false),
+                  '',
+                )
+                .trim();
+        genres = genreSource
+            .split(RegExp(r'[,/•]'))
+            .map((s) => s.trim())
+            .where((s) => s.isNotEmpty)
+            .toList();
+      } else {
+        genres = card
+            .querySelectorAll('.genres a, .mgen a, .genre a, .mg_genres a, .tags a')
+            .map((e) => e.text.trim())
+            .where((s) => s.isNotEmpty)
+            .toList();
+      }
 
       results.add(
         MangaSummary(
@@ -434,8 +577,9 @@ class CustomSiteSource extends MangaSource {
           coverUrl: coverUrl,
           latestChapter: (latestCh != null && latestCh.isNotEmpty) ? latestCh : null,
           chapterNumber: parseChapterNumber(latestCh),
-          mangaType: 'Unknown',
+          mangaType: mangaType,
           langs: config.langs,
+          genres: genres,
         ),
       );
     }
@@ -650,38 +794,166 @@ class CustomSiteSource extends MangaSource {
     }
   }
 
+  List<MangaSummary> _parseSingleMangaFallback(String body) {
+    final doc = html_parser.parse(body);
+    final chapterHrefPattern =
+        RegExp(r'(?:chapter|ch)[-_]?\d+', caseSensitive: false);
+    final chapterTextPattern = RegExp(
+      r'^(?:ch(?:apter)?\.?\s*\d+|ep(?:isode)?\.?\s*\d+)',
+      caseSensitive: false,
+    );
+
+    double maxCh = 0;
+    String? latestLabel;
+    int chapterLinkCount = 0;
+
+    for (final a in doc.querySelectorAll('a')) {
+      final href = (a.attributes['href'] ?? '').trim();
+      if (!_isSameHostOrRelative(href) || _isNavOrAd(a)) continue;
+      final text = a.text.trim();
+      if (!chapterHrefPattern.hasMatch(href) &&
+          !chapterTextPattern.hasMatch(text)) {
+        continue;
+      }
+      chapterLinkCount++;
+      final slugMatch =
+          RegExp(r'(?:chapter|ch)[-_](\d+(?:\.\d+)?)', caseSensitive: false)
+              .firstMatch(href);
+      final num = slugMatch != null
+          ? (double.tryParse(slugMatch.group(1)!) ?? 0.0)
+          : parseChapterNumber(text);
+      if (num >= maxCh) {
+        maxCh = num;
+        latestLabel = text.isNotEmpty
+            ? text
+            : (num > 0
+                ? 'Chapter ${num == num.roundToDouble() ? num.toInt() : num}'
+                : null);
+      }
+    }
+
+    if (chapterLinkCount == 0) return const [];
+
+    var title = (doc
+                .querySelector('meta[property="og:title"]')
+                ?.attributes['content'] ??
+            doc.querySelector('h1')?.text ??
+            doc.querySelector('title')?.text ??
+            config.name)
+        .trim();
+    title = title.split(RegExp(r'\s+[–—|]\s+')).first.trim();
+    if (title.isEmpty) title = config.name;
+
+    var coverUrl = _normalizeUrl(
+      doc.querySelector('meta[property="og:image"]')?.attributes['content'],
+    );
+    if (coverUrl.isEmpty) {
+      for (final img in doc.querySelectorAll('main img, article img, body img')) {
+        if (_isNavOrAd(img)) continue;
+        final src = _normalizeUrl(
+          (img.attributes['data-src'] ??
+                  img.attributes['data-lazy-src'] ??
+                  img.attributes['src'])
+              ?.toString(),
+        );
+        final lower = src.toLowerCase();
+        if (src.isEmpty ||
+            lower.contains('logo') ||
+            lower.contains('icon') ||
+            lower.contains('avatar') ||
+            lower.endsWith('.gif') ||
+            lower.endsWith('.svg')) {
+          continue;
+        }
+        coverUrl = src;
+        break;
+      }
+    }
+
+    return [
+      MangaSummary(
+        id: '__site__',
+        sourceId: config.id,
+        sourceName: config.name,
+        title: title,
+        coverUrl: coverUrl,
+        latestChapter: latestLabel,
+        chapterNumber: maxCh,
+        mangaType: 'Manga',
+        langs: config.langs,
+      ),
+    ];
+  }
+
   @override
   Future<List<MangaSummary>> getLatest(int page, List<String> langs) async {
+    if (config.preset == SitePreset.restApi) {
+      return _restApiGetLatest(page, langs);
+    }
     final customLatest = config.selectors['latestPath'];
     final url = (customLatest != null && customLatest.isNotEmpty)
-        ? '$_base/$customLatest'
+        ? (page <= 1 ? '$_base/$customLatest' : '$_base/$customLatest/page/$page/')
         : switch (config.preset) {
-            SitePreset.komiku =>
-              page <= 1 ? '$_base/pustaka/' : '$_base/pustaka/page/$page/',
+            SitePreset.htmxArchive => page <= 1
+                ? '$_apiOrigin/manga/'
+                : '$_apiOrigin/manga/page/$page/',
             SitePreset.mangaStream || SitePreset.madara =>
               page <= 1 ? '$_base/manga/' : '$_base/manga/page/$page/',
-            SitePreset.inertia || SitePreset.generic => _base,
+            SitePreset.inertia =>
+              page <= 1 ? _base : '$_base/manga?page=$page',
+            SitePreset.restApi || SitePreset.generic =>
+              page <= 1 ? _base : '$_base/page/$page/',
           };
     try {
-      final cards = _parseCards(await _fetchHtml(url));
+      final html = await _fetchHtml(url);
+      final cards = _parseCards(html);
       if (cards.isNotEmpty) return cards;
-      if (url == _base && WebViewFetcher.instance.isSupported) {
-        final rendered = await WebViewFetcher.instance.fetchRenderedHtml(url);
-        if (rendered != null) return _parseCards(rendered);
-      }
-      if (url != _base) {
-        final baseCards = _parseCards(await _fetchHtml(_base));
-        if (baseCards.isNotEmpty) return baseCards;
+      if (page <= 1) {
+        if (url == _base && WebViewFetcher.instance.isSupported) {
+          final rendered = await WebViewFetcher.instance.fetchRenderedHtml(url);
+          if (rendered != null) {
+            final wvCards = _parseCards(rendered);
+            if (wvCards.isNotEmpty) return wvCards;
+            final single = _parseSingleMangaFallback(rendered);
+            if (single.isNotEmpty) return single;
+          }
+        }
+        if (url != _base) {
+          final baseHtml = await _fetchHtml(_base);
+          final baseCards = _parseCards(baseHtml);
+          if (baseCards.isNotEmpty) return baseCards;
+          final single = _parseSingleMangaFallback(baseHtml);
+          if (single.isNotEmpty) return single;
+        }
+        final single = _parseSingleMangaFallback(html);
+        if (single.isNotEmpty) return single;
       }
     } catch (_) {}
+
+    if (page > 1 && config.preset == SitePreset.generic) {
+      try {
+        final queryPageCards = _parseCards(await _fetchHtml('$_base/?page=$page'));
+        if (queryPageCards.isNotEmpty) return queryPageCards;
+      } catch (_) {}
+      return const [];
+    }
+
     if (WebViewFetcher.instance.isSupported) {
       final rendered = await WebViewFetcher.instance.fetchRenderedHtml(url);
       if (rendered != null) {
         final wvCards = _parseCards(rendered);
         if (wvCards.isNotEmpty) return wvCards;
+        if (page <= 1) {
+          final single = _parseSingleMangaFallback(rendered);
+          if (single.isNotEmpty) return single;
+        }
       }
     }
-    return _parseCards(await _fetchHtml(_base));
+    if (page > 1) return const [];
+    final baseHtml = await _fetchHtml(_base);
+    final baseCards = _parseCards(baseHtml);
+    if (baseCards.isNotEmpty) return baseCards;
+    return _parseSingleMangaFallback(baseHtml);
   }
 
   @override
@@ -690,14 +962,27 @@ class CustomSiteSource extends MangaSource {
     int page,
     List<String> langs,
   ) async {
+    if (config.preset == SitePreset.restApi) {
+      return _restApiSearch(query, page, langs);
+    }
     final encoded = Uri.encodeQueryComponent(query);
     final customSearch = config.selectors['searchPath'];
     final url = (customSearch != null && customSearch.isNotEmpty)
         ? '$_base/${customSearch.replaceAll('{query}', encoded)}'
-        : switch (config.preset) {
-            SitePreset.madara => '$_base/?s=$encoded&post_type=wp-manga',
-            SitePreset.inertia => '$_base/manga?search=$encoded',
-            _ => '$_base/?s=$encoded',
+        : config.preset == SitePreset.htmxArchive
+            ? (page <= 1
+                ? '$_apiOrigin/?post_type=manga&s=$encoded'
+                : '$_apiOrigin/page/$page/?post_type=manga&s=$encoded')
+            : switch (config.preset) {
+            SitePreset.madara => page <= 1
+                ? '$_base/?s=$encoded&post_type=wp-manga'
+                : '$_base/page/$page/?s=$encoded&post_type=wp-manga',
+            SitePreset.inertia => page <= 1
+                ? '$_base/manga?search=$encoded'
+                : '$_base/manga?search=$encoded&page=$page',
+            _ => page <= 1
+                ? '$_base/?s=$encoded'
+                : '$_base/page/$page/?s=$encoded',
           };
     try {
       final cards = _parseCards(await _fetchHtml(url));
@@ -710,19 +995,38 @@ class CustomSiteSource extends MangaSource {
         if (wvCards.isNotEmpty) return wvCards;
       }
     }
-    if (config.preset != SitePreset.inertia) return const [];
+    if (page <= 1 && config.preset == SitePreset.generic) {
+      try {
+        final single = _parseSingleMangaFallback(await _fetchHtml(_base));
+        if (single.isNotEmpty) {
+          final qLower = query.toLowerCase();
+          final titleLower = single.first.title.toLowerCase();
+          if (qLower.isEmpty ||
+              titleLower.contains(qLower) ||
+              config.name.toLowerCase().contains(qLower)) {
+            return single;
+          }
+        }
+      } catch (_) {}
+    }
+    if (config.preset != SitePreset.inertia || page > 1) return const [];
     return _parseCards(await _fetchHtml(_base));
   }
 
   @override
   Future<MangaDetail> getMangaDetails(String mangaId, List<String> langs) async {
+    if (config.preset == SitePreset.restApi) {
+      return _restApiGetDetails(mangaId, langs);
+    }
     final clean = mangaId.replaceAll(RegExp(r'^/+|/+$'), '');
     final detailPath = config.selectors['detailPath'];
-    final candidates = <String>[
-      if (clean.contains('/')) ...[
-        '$_base/$clean',
-        '$_base/$clean/',
-      ],
+    final candidates = clean == '__site__'
+        ? <String>[_base]
+        : <String>[
+            if (clean.contains('/')) ...[
+              '$_base/$clean',
+              '$_base/$clean/',
+            ],
       if (detailPath != null && detailPath.isNotEmpty) ...[
         '$_base/$detailPath/$clean',
         '$_base/$detailPath/$clean/',
@@ -767,12 +1071,86 @@ class CustomSiteSource extends MangaSource {
       if (inertiaDetail != null) return inertiaDetail;
     }
 
-    final title =
-        doc.querySelector('h1, .entry-title, #Judul h1')?.text.trim() ?? clean;
+    const ignoredDetailTitles = {
+      'komik',
+      'manga',
+      'manhwa',
+      'manhua',
+      'home',
+      'menu',
+      'search',
+    };
+    var titleRaw = '';
+    for (final sel in const [
+      '.entry-title',
+      '#Judul h1',
+      '.infox h1',
+      '.post-title h1',
+      'main h1',
+      'article h1',
+      'h1',
+    ]) {
+      for (final el in doc.querySelectorAll(sel)) {
+        final t = el.text.trim();
+        if (t.isNotEmpty &&
+            !ignoredDetailTitles.contains(t.toLowerCase()) &&
+            t.toLowerCase() != config.name.toLowerCase()) {
+          titleRaw = t;
+          break;
+        }
+      }
+      if (titleRaw.isNotEmpty) break;
+    }
+    if (titleRaw.isEmpty) {
+      titleRaw = (doc
+                  .querySelector('meta[property="og:title"]')
+                  ?.attributes['content']
+                  ?.split(RegExp(r'\s+[–—|]\s+'))
+                  .first
+                  .trim() ??
+              clean);
+    }
+    final title = titleRaw
+        .replaceFirst(
+          RegExp(r'^(?:Baca\s+)?(?:Komik|Manga|Manhwa|Manhua)\s+', caseSensitive: false),
+          '',
+        )
+        .trim();
+
     final img = doc.querySelector('.thumb img, .summary_image img, .ims img');
-    final coverUrl = _normalizeUrl(
-      img?.attributes['data-src'] ?? img?.attributes['src'],
+    var coverUrl = _normalizeUrl(
+      img?.attributes['data-src'] ??
+          img?.attributes['data-lazy-src'] ??
+          img?.attributes['src'],
     );
+    if (coverUrl.isEmpty) {
+      coverUrl = _normalizeUrl(
+        doc.querySelector('meta[property="og:image"]')?.attributes['content'],
+      );
+    }
+    if (coverUrl.isEmpty) {
+      for (final candidate
+          in doc.querySelectorAll('main img, article img, body img')) {
+        if (_isNavOrAd(candidate)) continue;
+        final src = _normalizeUrl(
+          (candidate.attributes['data-src'] ??
+                  candidate.attributes['data-lazy-src'] ??
+                  candidate.attributes['src'])
+              ?.toString(),
+        );
+        final lower = src.toLowerCase();
+        if (src.isEmpty ||
+            lower.contains('logo') ||
+            lower.contains('icon') ||
+            lower.contains('avatar') ||
+            lower.endsWith('.gif') ||
+            lower.endsWith('.svg')) {
+          continue;
+        }
+        coverUrl = src;
+        break;
+      }
+    }
     final desc = doc
             .querySelector(
               '.summary, .entry-content p, .summary__content p, .desc, #Sinopsis p',
@@ -791,7 +1169,9 @@ class CustomSiteSource extends MangaSource {
     final chapterSelector = config.selectors['chapterLink'] ??
         "#chapterlist li a, .wp-manga-chapter a, #Daftar_Chapter td.judulseries a, .lchx a, .chapters a, .chapter-list a, .list-chapter a, a[href*='/chapter/'], a[href*='/chapter-'], a[href*='-chapter-'], a[href*='chapter-'], a[href*='/ch-'], a[href*='/ch/'], a[href*='episode_no=']";
     for (final a in doc.querySelectorAll(chapterSelector)) {
-      final chId = _chapterPath(a.attributes['href']);
+      final href = (a.attributes['href'] ?? '').trim();
+      if (!_isSameHostOrRelative(href) || _isNavOrAd(a)) continue;
+      final chId = _chapterPath(href);
       if (chId.isEmpty || !seen.add(chId)) continue;
 
       // Prefer chapter number from URL slug (e.g. "...-chapter-946") so
@@ -801,6 +1181,11 @@ class CustomSiteSource extends MangaSource {
           RegExp(r'(?:chapter|ch)[-_](\d+(?:\.\d+)?)', caseSensitive: false)
               .firstMatch(chId);
       final rawText = a.text.trim();
+      final relMatch = RegExp(
+        r'(\d+\s*(?:(?:hari|minggu|bulan|tahun|jam|menit|detik)\s*yang\s*lalu|(?:day|week|month|year|hour|minute)s?\s*ago))',
+        caseSensitive: false,
+      ).firstMatch(rawText);
+
       final cleanTitle = rawText
           .replaceFirst(
             RegExp(
@@ -818,6 +1203,35 @@ class CustomSiteSource extends MangaSource {
           )
           .trim();
 
+      String? releasedAt = relMatch?.group(1)?.trim();
+      if (releasedAt == null || releasedAt.isEmpty) {
+        final row = a.parent;
+        final container = (row != null &&
+                (row.localName == 'td' ||
+                    row.localName == 'span' ||
+                    row.localName == 'div'))
+            ? (row.parent ?? row)
+            : row;
+        final dateText = container
+            ?.querySelector(
+              '.chapterdate, .chapter-release-date, td.tanggalseries, .date, time',
+            )
+            ?.text
+            .trim();
+        if (dateText != null && dateText.isNotEmpty) {
+          releasedAt = dateText;
+        } else if (container != null) {
+          final containerText = container.text.trim();
+          final dateMatch = RegExp(
+            r'\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d+\s*(?:hari|minggu|bulan|tahun)\s*yang\s*lalu|\d+\s*(?:day|week|month|year)s?\s*ago|(?:Jan|Feb|Mar|Apr|Mei|May|Jun|Jul|Agu|Aug|Sep|Okt|Oct|Nov|Des|Dec)[a-z]*\s+\d{1,2},?\s+\d{4}|\d{1,2}\s+(?:Jan|Feb|Mar|Apr|Mei|May|Jun|Jul|Agu|Aug|Sep|Okt|Oct|Nov|Des|Dec)[a-z]*\s+\d{4})\b',
+            caseSensitive: false,
+          ).firstMatch(containerText);
+          if (dateMatch != null) {
+            releasedAt = dateMatch.group(0)?.trim();
+          }
+        }
+      }
+
       final num = slugMatch != null
           ? (double.tryParse(slugMatch.group(1)!) ?? 0.0)
           : parseChapterNumber(cleanTitle);
@@ -829,10 +1243,18 @@ class CustomSiteSource extends MangaSource {
           id: chId,
           number: number,
           title: 'Chapter $number',
+          releasedAt:
+              (releasedAt != null && releasedAt.isNotEmpty) ? releasedAt : null,
           lang: config.langs.isNotEmpty ? config.langs.first : null,
         ),
       );
     }
+
+    chapters.sort((a, b) {
+      final na = double.tryParse(a.number) ?? -1;
+      final nb = double.tryParse(b.number) ?? -1;
+      return nb.compareTo(na);
+    });
 
     return MangaDetail(
       id: clean,
@@ -849,6 +1271,9 @@ class CustomSiteSource extends MangaSource {
 
   @override
   Future<ChapterPages> getChapterPages(String chapterId, {String? mangaId}) async {
+    if (config.preset == SitePreset.restApi) {
+      return _restApiGetChapterPages(chapterId, mangaId: mangaId);
+    }
     final clean = chapterId.replaceAll(RegExp(r'^/+|/+$'), '');
     final candidates = <String>[
       '$_base/$clean',
@@ -945,6 +1370,18 @@ class CustomSiteSource extends MangaSource {
 
   List<String> _extractPageImgs(List<dynamic> imgs) {
     return imgs
+        .where((img) {
+          if (_isNavOrAd(img)) return false;
+          final parent = img.parent;
+          if (parent != null &&
+              (parent.localName ?? '').toString().toLowerCase() == 'a') {
+            final href = (parent.attributes['href'] ?? '').toString().trim();
+            if (href.startsWith('http') && !_isSameHostOrRelative(href)) {
+              return false;
+            }
+          }
+          return true;
+        })
         .map((img) => _normalizeUrl(
               (img.attributes['data-url'] ??
                       img.attributes['data-src'] ??
@@ -987,11 +1424,19 @@ class CustomSiteSource extends MangaSource {
                 ? chNum.toInt().toString()
                 : chNum.toString())
             : (ch['slug']?.toString() ?? '0');
+        final rawDate =
+            (ch['published_at'] ?? ch['created_at'] ?? ch['updated_at'])
+                ?.toString()
+                .trim();
+        final releasedAt = (rawDate != null && rawDate.length >= 10)
+            ? rawDate.substring(0, 10)
+            : (rawDate != null && rawDate.isNotEmpty ? rawDate : null);
         chapters.add(
           ChapterSummary(
             id: 'manga/$slug/chapter/$numStr',
             number: numStr,
             title: ch['title']?.toString() ?? 'Chapter $numStr',
+            releasedAt: releasedAt,
             lang: config.langs.isNotEmpty ? config.langs.first : null,
           ),
         );
@@ -1051,104 +1496,359 @@ class CustomSiteSource extends MangaSource {
       return null;
     }
   }
+
+  static const int _mdPageSize = 24;
+
+  String _mdPickLocalized(Map<String, dynamic>? map, [String fallback = '']) {
+    if (map == null || map.isEmpty) return fallback;
+    return (map['en'] ??
+                map['id'] ??
+                map['ja-ro'] ??
+                map['ja'] ??
+                map.values.first)
+            ?.toString() ??
+        fallback;
+  }
+
+  String _mdMapType(String? origLang) {
+    switch (origLang) {
+      case 'ko':
+        return 'Manhwa';
+      case 'zh':
+      case 'zh-hk':
+        return 'Manhua';
+      case 'ja':
+        return 'Manga';
+      default:
+        return 'Unknown';
+    }
+  }
+
+  String _mdExtractCover(Map<String, dynamic> manga, String size) {
+    final id = manga['id'] as String? ?? '';
+    final rels = manga['relationships'] as List<dynamic>? ?? [];
+    for (final rel in rels) {
+      final r = rel as Map<String, dynamic>;
+      if (r['type'] == 'cover_art') {
+        final attrs = r['attributes'] as Map<String, dynamic>?;
+        final fileName = attrs?['fileName'] as String?;
+        if (fileName != null && fileName.isNotEmpty) {
+          return '$_mdCoverBase/$id/$fileName.$size.jpg';
+        }
+      }
+    }
+    return '';
+  }
+
+  String _mdBuildQuery(Map<String, dynamic> params) {
+    final parts = <String>[];
+    params.forEach((k, v) {
+      if (v is List) {
+        for (final item in v) {
+          parts.add(
+            '${Uri.encodeQueryComponent(k)}=${Uri.encodeQueryComponent(item.toString())}',
+          );
+        }
+      } else {
+        parts.add(
+          '${Uri.encodeQueryComponent(k)}=${Uri.encodeQueryComponent(v.toString())}',
+        );
+      }
+    });
+    return parts.join('&');
+  }
+
+  Future<Map<String, String>> _mdFetchLatestChapterNumbers(
+    List<dynamic> rawList,
+  ) async {
+    final ids = <String>{};
+    for (final entry in rawList) {
+      if (entry is! Map<String, dynamic>) continue;
+      final attrs = entry['attributes'] as Map<String, dynamic>?;
+      final chId = attrs?['latestUploadedChapter'] as String?;
+      if (chId != null && chId.isNotEmpty) ids.add(chId);
+    }
+    if (ids.isEmpty) return const {};
+    try {
+      final qs = _mdBuildQuery({'limit': 100, 'ids[]': ids.take(100).toList()});
+      final uri = SecurityGuard.validateExternalUrl('$_mdApiBase/chapter?$qs');
+      final res = await AppHttpClient.instance.client
+          .get(uri, headers: imageHeaders)
+          .timeout(const Duration(seconds: 10));
+      if (res.statusCode != 200) return const {};
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      final out = <String, String>{};
+      for (final ch in (data['data'] as List<dynamic>? ?? [])) {
+        if (ch is! Map<String, dynamic>) continue;
+        final id = ch['id'] as String? ?? '';
+        final numStr = (ch['attributes'] as Map<String, dynamic>?)?['chapter']
+            as String?;
+        if (id.isNotEmpty && numStr != null && numStr.isNotEmpty) {
+          out[id] = numStr;
+        }
+      }
+      return out;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  MangaSummary _mdToSummary(
+    Map<String, dynamic> manga, [
+    Map<String, String> chapterMap = const {},
+  ]) {
+    final attrs = manga['attributes'] as Map<String, dynamic>? ?? {};
+    final latestChId = attrs['latestUploadedChapter'] as String?;
+    final resolvedCh = (latestChId != null && chapterMap.containsKey(latestChId))
+        ? chapterMap[latestChId]
+        : null;
+    final rawLastCh = attrs['lastChapter'] as String?;
+    final chNumStr = (resolvedCh != null && resolvedCh.isNotEmpty)
+        ? resolvedCh
+        : ((rawLastCh != null && rawLastCh.isNotEmpty) ? rawLastCh : null);
+    final altTitles = <String>[];
+    for (final entry in (attrs['altTitles'] as List<dynamic>? ?? [])) {
+      if (entry is Map) {
+        for (final v in entry.values) {
+          final s = v?.toString().trim() ?? '';
+          if (s.isNotEmpty) altTitles.add(s);
+        }
+      }
+    }
+    final genres = (attrs['tags'] as List<dynamic>? ?? [])
+        .map((t) => _mdPickLocalized(
+              ((t as Map<String, dynamic>)['attributes']
+                      as Map<String, dynamic>?)?['name']
+                  as Map<String, dynamic>?,
+            ))
+        .where((g) => g.isNotEmpty)
+        .toList();
+    return MangaSummary(
+      id: manga['id'] as String? ?? '',
+      sourceId: config.id,
+      sourceName: config.name,
+      title: _mdPickLocalized(attrs['title'] as Map<String, dynamic>?, 'Untitled'),
+      coverUrl: _mdExtractCover(manga, '256'),
+      latestChapter: chNumStr != null ? 'Ch. $chNumStr' : null,
+      chapterNumber: parseChapterNumber(chNumStr),
+      mangaType: _mdMapType(attrs['originalLanguage'] as String?),
+      status: attrs['status'] as String?,
+      langs: config.langs,
+      genres: genres,
+      altTitles: altTitles,
+    );
+  }
+
+  Future<List<MangaSummary>> _restApiGetLatest(
+    int page,
+    List<String> langs,
+  ) async {
+    final offset = (page - 1).clamp(0, 1000) * _mdPageSize;
+    final qs = _mdBuildQuery({
+      'limit': _mdPageSize,
+      'offset': offset,
+      'order[latestUploadedChapter]': 'desc',
+      'includes[]': ['cover_art'],
+      'contentRating[]': ['safe', 'suggestive'],
+      if (langs.isNotEmpty) 'availableTranslatedLanguage[]': langs,
+    });
+    final uri = SecurityGuard.validateExternalUrl('$_mdApiBase/manga?$qs');
+    final res = await AppHttpClient.instance.client
+        .get(uri, headers: imageHeaders)
+        .timeout(_timeout);
+    if (res.statusCode != 200) {
+      throw Exception('${config.name} API HTTP ${res.statusCode}');
+    }
+    final rawList =
+        (jsonDecode(res.body) as Map<String, dynamic>)['data'] as List<dynamic>? ??
+            [];
+    final chapterMap = await _mdFetchLatestChapterNumbers(rawList);
+    return rawList
+        .map((e) => _mdToSummary(e as Map<String, dynamic>, chapterMap))
+        .toList();
+  }
+
+  Future<List<MangaSummary>> _restApiSearch(
+    String query,
+    int page,
+    List<String> langs,
+  ) async {
+    final offset = (page - 1).clamp(0, 1000) * _mdPageSize;
+    final qs = _mdBuildQuery({
+      'title': query,
+      'limit': _mdPageSize,
+      'offset': offset,
+      'order[relevance]': 'desc',
+      'includes[]': ['cover_art'],
+      'contentRating[]': ['safe', 'suggestive'],
+      if (langs.isNotEmpty) 'availableTranslatedLanguage[]': langs,
+    });
+    final uri = SecurityGuard.validateExternalUrl('$_mdApiBase/manga?$qs');
+    final res = await AppHttpClient.instance.client
+        .get(uri, headers: imageHeaders)
+        .timeout(_timeout);
+    if (res.statusCode != 200) {
+      throw Exception('${config.name} API HTTP ${res.statusCode}');
+    }
+    final rawList =
+        (jsonDecode(res.body) as Map<String, dynamic>)['data'] as List<dynamic>? ??
+            [];
+    final chapterMap = await _mdFetchLatestChapterNumbers(rawList);
+    return rawList
+        .map((e) => _mdToSummary(e as Map<String, dynamic>, chapterMap))
+        .toList();
+  }
+
+  Future<MangaDetail> _restApiGetDetails(
+    String mangaId,
+    List<String> langs,
+  ) async {
+    final activeLangs = langs.isEmpty ? ['en', 'id'] : langs;
+    final mangaQs = _mdBuildQuery({
+      'includes[]': ['cover_art', 'author', 'artist'],
+    });
+    final feedQs = _mdBuildQuery({
+      'limit': 100,
+      'order[chapter]': 'desc',
+      'contentRating[]': ['safe', 'suggestive'],
+      'translatedLanguage[]': activeLangs,
+    });
+    final mangaUri =
+        SecurityGuard.validateExternalUrl('$_mdApiBase/manga/$mangaId?$mangaQs');
+    final feedUri = SecurityGuard.validateExternalUrl(
+        '$_mdApiBase/manga/$mangaId/feed?$feedQs');
+    final results = await Future.wait([
+      AppHttpClient.instance.client
+          .get(mangaUri, headers: imageHeaders)
+          .timeout(_timeout),
+      AppHttpClient.instance.client
+          .get(feedUri, headers: imageHeaders)
+          .timeout(_timeout),
+    ]);
+    if (results[0].statusCode != 200) {
+      throw Exception('${config.name} API manga HTTP ${results[0].statusCode}');
+    }
+    if (results[1].statusCode != 200) {
+      throw Exception('${config.name} API feed HTTP ${results[1].statusCode}');
+    }
+    final manga = (jsonDecode(results[0].body) as Map<String, dynamic>)['data']
+        as Map<String, dynamic>;
+    final feed = (jsonDecode(results[1].body) as Map<String, dynamic>)['data']
+            as List<dynamic>? ??
+        [];
+    final attrs = manga['attributes'] as Map<String, dynamic>? ?? {};
+    String? author;
+    for (final rel in (manga['relationships'] as List<dynamic>? ?? [])) {
+      final r = rel as Map<String, dynamic>;
+      if (r['type'] == 'author') {
+        author = (r['attributes'] as Map<String, dynamic>?)?['name'] as String?;
+        break;
+      }
+    }
+    final genres = (attrs['tags'] as List<dynamic>? ?? [])
+        .map((t) => _mdPickLocalized(
+              ((t as Map<String, dynamic>)['attributes']
+                      as Map<String, dynamic>?)?['name']
+                  as Map<String, dynamic>?,
+            ))
+        .where((g) => g.isNotEmpty)
+        .toList();
+    final seen = <String>{};
+    final chapters = <ChapterSummary>[];
+    for (final item in feed) {
+      final ch = item as Map<String, dynamic>;
+      final cAttrs = ch['attributes'] as Map<String, dynamic>? ?? {};
+      if ((cAttrs['pages'] as int? ?? 0) == 0) continue;
+      final num = (cAttrs['chapter'] as String?) ?? '0';
+      final lang = (cAttrs['translatedLanguage'] as String?) ?? 'en';
+      if (!seen.add('$num-$lang')) continue;
+      final pub = cAttrs['publishAt'] as String?;
+      chapters.add(
+        ChapterSummary(
+          id: ch['id'] as String? ?? '',
+          number: num,
+          title: cAttrs['title'] as String?,
+          releasedAt: pub != null && pub.length >= 10 ? pub.substring(0, 10) : null,
+          lang: lang,
+        ),
+      );
+    }
+    return MangaDetail(
+      id: manga['id'] as String? ?? mangaId,
+      sourceId: config.id,
+      sourceName: config.name,
+      title: _mdPickLocalized(attrs['title'] as Map<String, dynamic>?, 'Untitled'),
+      coverUrl: _mdExtractCover(manga, '512'),
+      mangaType: _mdMapType(attrs['originalLanguage'] as String?),
+      status: attrs['status'] as String?,
+      author: author,
+      description: _mdPickLocalized(
+        attrs['description'] as Map<String, dynamic>?,
+        'No synopsis available.',
+      ),
+      genres: genres,
+      chapters: chapters,
+    );
+  }
+
+  Future<ChapterPages> _restApiGetChapterPages(
+    String chapterId, {
+    String? mangaId,
+  }) async {
+    final atHomeUri = SecurityGuard.validateExternalUrl(
+        '$_mdApiBase/at-home/server/$chapterId');
+    final chUri =
+        SecurityGuard.validateExternalUrl('$_mdApiBase/chapter/$chapterId');
+    final results = await Future.wait([
+      AppHttpClient.instance.client
+          .get(atHomeUri, headers: imageHeaders)
+          .timeout(_timeout),
+      AppHttpClient.instance.client
+          .get(chUri, headers: imageHeaders)
+          .timeout(_timeout),
+    ]);
+    if (results[0].statusCode != 200) {
+      throw Exception('${config.name} API at-home HTTP ${results[0].statusCode}');
+    }
+    final atHome = jsonDecode(results[0].body) as Map<String, dynamic>;
+    final baseUrl = atHome['baseUrl'] as String;
+    final chData = atHome['chapter'] as Map<String, dynamic>;
+    final hash = chData['hash'] as String;
+    final files = (chData['data'] as List<dynamic>? ?? []).map((e) => e.toString());
+    final pages = files.map((f) => '$baseUrl/data/$hash/$f').toList();
+    String title = 'Chapter';
+    String resolvedMangaId = mangaId ?? '';
+    if (results[1].statusCode == 200) {
+      final meta = (jsonDecode(results[1].body) as Map<String, dynamic>)['data']
+          as Map<String, dynamic>;
+      final attrs = meta['attributes'] as Map<String, dynamic>? ?? {};
+      final num = attrs['chapter'] as String? ?? '';
+      final chTitle = attrs['title'] as String? ?? '';
+      if (num.isNotEmpty && chTitle.isNotEmpty) {
+        title = 'Chapter $num - $chTitle';
+      } else if (num.isNotEmpty) {
+        title = 'Chapter $num';
+      } else if (chTitle.isNotEmpty) {
+        title = chTitle;
+      }
+      if (resolvedMangaId.isEmpty) {
+        for (final rel in (meta['relationships'] as List<dynamic>? ?? [])) {
+          final r = rel as Map<String, dynamic>;
+          if (r['type'] == 'manga') {
+            resolvedMangaId = r['id'] as String? ?? '';
+            break;
+          }
+        }
+      }
+    }
+    return ChapterPages(
+      chapterId: chapterId,
+      mangaId: resolvedMangaId,
+      sourceId: config.id,
+      title: title,
+      pages: pages,
+    );
+  }
 }
 
-List<CustomSourceConfig> builtinCatalog() => const [
-      CustomSourceConfig(
-        id: 'mangadex',
-        name: 'MangaDex',
-        baseUrl: 'https://mangadex.org',
-        langs: ['en', 'id'],
-        description: 'Official MangaDex API (English & Indonesian)',
-        preset: SitePreset.generic,
-      ),
-      CustomSourceConfig(
-        id: 'komikindo',
-        name: 'Komikindo',
-        baseUrl: 'https://komikindo.ch',
-        langs: ['id'],
-        description: 'Komikindo Indonesian manga, manhwa & manhua',
-        preset: SitePreset.generic,
-        selectors: {
-          'card': '.animepost',
-          'link': '.animposx a, a',
-          'title': '.tt h4, .tt, h4',
-          'image': '.limit img, img',
-          'chapter': '.adds .lsch a, .chapter',
-          'chapterLink': '.lchx a, #chapter_list a',
-          'pageImage': '#chimg-auh img, #readerarea img',
-          'detailPath': 'komik',
-        },
-      ),
-      CustomSourceConfig(
-        id: 'komiku',
-        name: 'Komiku',
-        baseUrl: 'https://komiku.org',
-        langs: ['id'],
-        description: 'Komiku Indonesian manga, manhwa & manhua',
-        preset: SitePreset.komiku,
-      ),
-      CustomSourceConfig(
-        id: 'kiryuu',
-        name: 'Kiryuu',
-        baseUrl: 'https://kiryuu.net',
-        langs: ['id'],
-        description: 'Indonesian manga, manhwa & manhua',
-        preset: SitePreset.inertia,
-      ),
-      CustomSourceConfig(
-        id: 'komikcast',
-        name: 'Komikcast',
-        baseUrl: 'https://komikcast.info',
-        langs: ['id'],
-        description: 'Indonesian manga, manhwa & manhua',
-        preset: SitePreset.inertia,
-      ),
-      CustomSourceConfig(
-        id: 'keikomik',
-        name: 'KeiKomik',
-        baseUrl: 'https://keikomik.net',
-        langs: ['id'],
-        description: 'Indonesian manga & manhwa',
-        preset: SitePreset.generic,
-        selectors: {
-          'card': "a[href*='/komik/']",
-          'link': 'a',
-          'title': 'h3, h4',
-          'image': 'img',
-          'detailPath': 'komik',
-        },
-      ),
-      CustomSourceConfig(
-        id: 'manhuaplus',
-        name: 'ManhuaPlus',
-        baseUrl: 'https://manhuaplus.com',
-        langs: ['en'],
-        description: 'English manhua & cultivation series',
-        preset: SitePreset.madara,
-      ),
-      CustomSourceConfig(
-        id: 'mangakakalot',
-        name: 'MangaKakalot',
-        baseUrl: 'https://www.mangakakalot.gg',
-        langs: ['en'],
-        description: 'English manga & manhwa aggregator',
-        preset: SitePreset.generic,
-      ),
-      CustomSourceConfig(
-        id: 'flamecomics',
-        name: 'Flame Comics',
-        baseUrl: 'https://flamecomics.xyz',
-        langs: ['en'],
-        description: 'English action manhwa & webtoons',
-        preset: SitePreset.mangaStream,
-      ),
-      CustomSourceConfig(
-        id: 'weebcentral',
-        name: 'WeebCentral',
-        baseUrl: 'https://weebcentral.com',
-        langs: ['en'],
-        description: 'English manga & manhwa library',
-        preset: SitePreset.generic,
-      ),
-    ];
+

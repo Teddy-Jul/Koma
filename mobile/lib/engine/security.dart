@@ -21,8 +21,48 @@ class SecurityGuard {
     return uri;
   }
 
+  static bool isSafeNavigationUrl(String raw) {
+    try {
+      validateExternalUrl(raw);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static bool _isPrivateIp(String host) {
-    if (host == '::1') return true;
+    var clean = host.toLowerCase();
+    if (clean.startsWith('[') && clean.endsWith(']')) {
+      clean = clean.substring(1, clean.length - 1);
+    }
+    if (clean == '::1' || clean == '::') return true;
+    if (clean.startsWith('::ffff:')) {
+      final mapped = clean.substring(7);
+      if (_isPrivateIpv4(mapped)) return true;
+      if (mapped.startsWith('7f') ||
+          mapped.startsWith('0a') ||
+          mapped.startsWith('0:') ||
+          mapped.startsWith('a9fe:') ||
+          mapped.startsWith('c0a8:')) {
+        return true;
+      }
+    }
+    if (clean.contains(':')) {
+      final firstHex = clean.split(':').first;
+      if (firstHex.startsWith('fc') ||
+          firstHex.startsWith('fd') ||
+          firstHex.startsWith('fe8') ||
+          firstHex.startsWith('fe9') ||
+          firstHex.startsWith('fea') ||
+          firstHex.startsWith('feb')) {
+        return true;
+      }
+      return false;
+    }
+    return _isPrivateIpv4(clean);
+  }
+
+  static bool _isPrivateIpv4(String host) {
     final parts = host.split('.');
     if (parts.length != 4) return false;
     final octets = parts.map(int.tryParse).toList();

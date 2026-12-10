@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:komik_reader/engine/compare.dart';
 import 'package:komik_reader/engine/security.dart';
 import 'package:komik_reader/models/manga.dart';
+import 'package:komik_reader/services/app_logger.dart';
 
 void main() {
   test('mergeAndCompare picks the source with more chapters', () {
@@ -134,5 +135,31 @@ void main() {
     expect(distinct['romance'], 'Romance');
     expect(distinct['action'], 'Action');
     expect(distinct['fantasy'], 'Fantasy');
+  });
+
+  test('SecurityGuard blocks IPv6 private/mapped IPs and unsafe WebView schemes', () {
+    expect(
+      () => SecurityGuard.validateExternalUrl('http://[::ffff:127.0.0.1]/admin'),
+      throwsArgumentError,
+    );
+    expect(
+      () => SecurityGuard.validateExternalUrl('http://[fe80::1]/meta'),
+      throwsArgumentError,
+    );
+    expect(
+      () => SecurityGuard.validateExternalUrl('http://[fc00::1]/internal'),
+      throwsArgumentError,
+    );
+    expect(SecurityGuard.isSafeNavigationUrl('file:///etc/passwd'), isFalse);
+    expect(SecurityGuard.isSafeNavigationUrl('intent://scan/#Intent;end'), isFalse);
+    expect(SecurityGuard.isSafeNavigationUrl('https://example.com/manga'), isTrue);
+  });
+
+  test('AppLogger.redact strips Cookie, Authorization, and Bearer tokens', () {
+    const raw = 'Failed: Cookie: cf_clearance=secret123; Authorization: Bearer abc.def.ghi';
+    final clean = AppLogger.redact(raw);
+    expect(clean.contains('secret123'), isFalse);
+    expect(clean.contains('abc.def.ghi'), isFalse);
+    expect(clean.contains('[REDACTED]'), isTrue);
   });
 }

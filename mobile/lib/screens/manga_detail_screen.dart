@@ -80,6 +80,22 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
           _readChapterIds = readIds;
           _loading = false;
         });
+        if (isBm && detail.chapters.isNotEmpty) {
+          final latest = detail.chapters.first;
+          final latestNum = double.tryParse(latest.number) ?? 0.0;
+          await LocalDb.instance.upsertBookmark(
+            BookmarkItem(
+              mangaId: detail.id,
+              sourceId: detail.sourceId,
+              sourceName: detail.sourceName,
+              title: detail.title,
+              coverUrl: detail.coverUrl,
+              lastKnownChapter: 'Ch. ${latest.number}',
+              lastChapterNumber: latestNum,
+              updatedAt: DateTime.now().millisecondsSinceEpoch,
+            ),
+          );
+        }
         _refreshCrossSourceMatches(detail);
       }
     } catch (e) {

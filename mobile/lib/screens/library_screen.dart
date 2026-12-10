@@ -236,6 +236,9 @@ class _LibraryScreenState extends State<LibraryScreen>
         child: Text('No bookmarks yet. Tap the bookmark icon on any manga!'),
       );
     }
+    final historyByKey = <String, HistoryItem>{
+      for (final h in _history) _itemKey(h.sourceId, h.mangaId): h,
+    };
     return RefreshIndicator(
       onRefresh: _checkUpdates,
       child: ListView.builder(
@@ -243,7 +246,14 @@ class _LibraryScreenState extends State<LibraryScreen>
         itemBuilder: (context, idx) {
           final bm = _bookmarks[idx];
           final key = _itemKey(bm.sourceId, bm.mangaId);
+          final hist = historyByKey[key];
           final selected = _selectedKeys.contains(key);
+          final chapterInfo = hist != null
+              ? (bm.lastKnownChapter != null &&
+                      bm.lastKnownChapter != 'Ch. ${hist.chapterNumber}'
+                  ? 'Read Ch. ${hist.chapterNumber} (Latest: ${bm.lastKnownChapter})'
+                  : 'Read Ch. ${hist.chapterNumber}')
+              : bm.lastKnownChapter;
           return ListTile(
             selected: selected,
             leading: ClipRRect(
@@ -263,7 +273,7 @@ class _LibraryScreenState extends State<LibraryScreen>
             ),
             title: Text(bm.title, maxLines: 1, overflow: TextOverflow.ellipsis),
             subtitle: Text(
-              '${bm.sourceName}${bm.lastKnownChapter != null ? ' • ${bm.lastKnownChapter}' : ''}',
+              '${bm.sourceName}${chapterInfo != null ? ' • $chapterInfo' : ''}',
             ),
             trailing: _selecting
                 ? Checkbox(

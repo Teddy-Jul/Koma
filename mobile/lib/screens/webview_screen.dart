@@ -33,6 +33,9 @@ class _WebViewScreenState extends State<WebViewScreen> {
       ..setUserAgent(WebViewFetcher.sharedUserAgent)
       ..setNavigationDelegate(
         NavigationDelegate(
+          onNavigationRequest: (req) => SecurityGuard.isSafeNavigationUrl(req.url)
+              ? NavigationDecision.navigate
+              : NavigationDecision.prevent,
           onProgress: (p) {
             if (mounted) setState(() => _progress = p);
           },

@@ -44,7 +44,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
   void initState() {
     super.initState();
     _currentChapter = widget.chapter;
+    _loadReaderMode();
     _loadPages();
+  }
+
+  Future<void> _loadReaderMode() async {
+    final mode = await LocalDb.instance.getSetting('reader_mode', 'vertical');
+    if (mounted) {
+      setState(() => _verticalMode = mode != 'paged');
+    }
   }
 
   @override

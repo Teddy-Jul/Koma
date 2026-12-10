@@ -29,9 +29,23 @@ class AppLogger {
     _log('ERROR', tag, full);
   }
 
+  static String redact(String raw) {
+    return raw
+        .replaceAll(
+          RegExp(r'(cookie|set-cookie|authorization)\s*[:=]\s*[^\n\r;]+',
+              caseSensitive: false),
+          r'$1: [REDACTED]',
+        )
+        .replaceAll(
+          RegExp(r'Bearer\s+[A-Za-z0-9\-._~+/]+=*', caseSensitive: false),
+          'Bearer [REDACTED]',
+        );
+  }
+
   void _log(String level, String tag, String message) {
-    debugPrint('[$level][$tag] $message');
-    LocalDb.instance.insertLog(level, tag, message).then((_) {
+    final safeMessage = redact(message);
+    debugPrint('[$level][$tag] $safeMessage');
+    LocalDb.instance.insertLog(level, tag, safeMessage).then((_) {
       revision.value++;
     }).catchError((_) {
       // Never throw from logger

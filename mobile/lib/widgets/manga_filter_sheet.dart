@@ -47,6 +47,36 @@ class MangaFilterState {
     selectedSources.clear();
     genreMatchAll = false;
   }
+
+  MangaFilterState clone() => MangaFilterState(
+        includedGenres: Set<String>.from(includedGenres),
+        excludedGenres: Set<String>.from(excludedGenres),
+        selectedSources: Set<String>.from(selectedSources),
+        genreMatchAll: genreMatchAll,
+        chapterRange: chapterRange,
+        typeFilter: typeFilter,
+        sortBy: sortBy,
+      );
+
+  void copyFrom(MangaFilterState other) {
+    includedGenres
+      ..clear()
+      ..addAll(other.includedGenres);
+    excludedGenres
+      ..clear()
+      ..addAll(other.excludedGenres);
+    selectedSources
+      ..clear()
+      ..addAll(other.selectedSources);
+    genreMatchAll = other.genreMatchAll;
+    chapterRange = other.chapterRange;
+    typeFilter = other.typeFilter;
+    sortBy = other.sortBy;
+  }
+
+  bool hasSameSources(MangaFilterState other) =>
+      selectedSources.length == other.selectedSources.length &&
+      selectedSources.containsAll(other.selectedSources);
 }
 
 /// Applies type, genre include/exclude, chapter range, and sorting to [items].
@@ -120,6 +150,9 @@ void showMangaFilterSheet({
 }) {
   String genreQuery = '';
   final sheetCtrl = DraggableScrollableController();
+  final websitesScrollCtrl = ScrollController();
+  final genresScrollCtrl = ScrollController();
+  final draft = filter.clone();
 
   showModalBottomSheet<void>(
     context: context,
@@ -139,291 +172,370 @@ void showMangaFilterSheet({
         expand: false,
         builder: (ctx, sheetScrollCtrl) => StatefulBuilder(
           builder: (ctx, setModalState) {
-            final distinctGenres = collectDistinctGenres(items);
+            final cs = Theme.of(ctx).colorScheme;
+            final scopedItems = draft.selectedSources.isEmpty
+                ? items
+                : items.where((m) =>
+                    draft.selectedSources.contains(m.sourceId) ||
+                    m.alternatives
+                        .any((a) => draft.selectedSources.contains(a.sourceId)))
+                    .toList();
+            final distinctGenres = collectDistinctGenres(
+              scopedItems.isNotEmpty ? scopedItems : items,
+            );
             final filteredGenres = distinctGenres.entries.where((e) {
               if (genreQuery.trim().isEmpty) return true;
               return e.value
                   .toLowerCase()
                   .contains(genreQuery.trim().toLowerCase());
-            }).toList();
+            }).toList()
+              ..sort((a, b) =>
+                  a.value.toLowerCase().compareTo(b.value.toLowerCase()));
+            final sortedSources = List<SourceStatusInfo>.from(availableSources)
+              ..sort((a, b) =>
+                  a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+            final boxDecoration = BoxDecoration(
+              color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: cs.outlineVariant.withValues(alpha: 0.6),
+              ),
+            );
 
-            return ListView(
-              controller: sheetScrollCtrl,
-              padding: const EdgeInsets.fromLTRB(18, 10, 18, 28),
+            return Column(
               children: [
-                Center(
-                  child: Container(
-                    width: 40,
-                    height: 4,
-                    margin: const EdgeInsets.only(bottom: 12),
-                    decoration: BoxDecoration(
-                      color: Colors.grey.shade600,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text(
-                      'Filters',
-                      style:
-                          TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                    ),
-                    TextButton(
-                      onPressed: () {
-                        final hadSources = filter.selectedSources.isNotEmpty;
-                        filter.reset();
-                        onChanged();
-                        if (hadSources) onSourcesChanged?.call();
-                        setModalState(() {});
-                      },
-                      child: const Text('Reset'),
-                    ),
-                  ],
-                ),
-                if (availableSources.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  const Text(
-                    'Websites shown in Dashboard',
-                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
+                Expanded(
+                  child: ListView(
+                    controller: sheetScrollCtrl,
+                    padding: const EdgeInsets.fromLTRB(18, 10, 18, 16),
                     children: [
-                      FilterChip(
-                        label: const Text('All'),
-                        selected: filter.selectedSources.isEmpty,
-                        onSelected: (_) {
-                          filter.selectedSources.clear();
-                          onChanged();
-                          onSourcesChanged?.call();
-                          setModalState(() {});
-                        },
-                      ),
-                      ...availableSources.map((src) {
-                        final selected =
-                            filter.selectedSources.contains(src.id);
-                        return FilterChip(
-                          label: Text(src.name),
-                          selected: selected,
-                          onSelected: (val) {
-                            if (val) {
-                              filter.selectedSources.add(src.id);
-                            } else {
-                              filter.selectedSources.remove(src.id);
-                            }
-                            onChanged();
-                            onSourcesChanged?.call();
-                            setModalState(() {});
-                          },
-                        );
-                      }),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                ],
-                const SizedBox(height: 6),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Expanded(
-                      child: Text(
-                        'Genres (tap: include -> exclude -> off)',
-                        style: TextStyle(
-                            fontWeight: FontWeight.w600, fontSize: 13),
-                      ),
-                    ),
-                    SegmentedButton<bool>(
-                      segments: const [
-                        ButtonSegment(value: false, label: Text('OR')),
-                        ButtonSegment(value: true, label: Text('AND')),
-                      ],
-                      selected: {filter.genreMatchAll},
-                      onSelectionChanged: (val) {
-                        filter.genreMatchAll = val.first;
-                        onChanged();
-                        setModalState(() {});
-                      },
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  onTap: () {
-                    if (sheetCtrl.isAttached) {
-                      sheetCtrl.animateTo(
-                        0.88,
-                        duration: const Duration(milliseconds: 220),
-                        curve: Curves.easeOut,
-                      );
-                    }
-                  },
-                  onChanged: (v) => setModalState(() => genreQuery = v),
-                  decoration: InputDecoration(
-                    hintText: 'Search genres...',
-                    prefixIcon: const Icon(Icons.search, size: 18),
-                    isDense: true,
-                    filled: true,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide.none,
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(vertical: 8),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                if (distinctGenres.isEmpty)
-                  const Text(
-                    'No genres loaded yet from current items.',
-                    style: TextStyle(fontSize: 12, color: Colors.grey),
-                  )
-                else if (filteredGenres.isEmpty)
-                  const Text(
-                    'No matching genres.',
-                    style: TextStyle(fontSize: 12, color: Colors.grey),
-                  )
-                else
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: filteredGenres.map((entry) {
-                      final key = entry.key;
-                      final isIncluded = filter.includedGenres.contains(key);
-                      final isExcluded = filter.excludedGenres.contains(key);
-
-                      Color? bg;
-                      Color border = Colors.grey.shade700;
-                      IconData? icon;
-                      if (isIncluded) {
-                        bg = Colors.green.withValues(alpha: 0.25);
-                        border = Colors.greenAccent.shade400;
-                        icon = Icons.check;
-                      } else if (isExcluded) {
-                        bg = Colors.red.withValues(alpha: 0.25);
-                        border = Colors.redAccent.shade200;
-                        icon = Icons.close;
-                      }
-
-                      return InkWell(
-                        borderRadius: BorderRadius.circular(16),
-                        onTap: () {
-                          if (!isIncluded && !isExcluded) {
-                            filter.includedGenres.add(key);
-                          } else if (isIncluded) {
-                            filter.includedGenres.remove(key);
-                            filter.excludedGenres.add(key);
-                          } else {
-                            filter.excludedGenres.remove(key);
-                          }
-                          onChanged();
-                          setModalState(() {});
-                        },
+                      Center(
                         child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 6),
+                          width: 40,
+                          height: 4,
+                          margin: const EdgeInsets.only(bottom: 12),
                           decoration: BoxDecoration(
-                            color: bg ?? Colors.white.withValues(alpha: 0.05),
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(color: border),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (icon != null) ...[
-                                Icon(icon, size: 14, color: border),
-                                const SizedBox(width: 4),
-                              ],
-                              Text(
-                                entry.value,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: (isIncluded || isExcluded)
-                                      ? border
-                                      : Colors.white,
-                                  fontWeight: (isIncluded || isExcluded)
-                                      ? FontWeight.w600
-                                      : FontWeight.normal,
-                                ),
-                              ),
-                            ],
+                            color: Colors.grey.shade600,
+                            borderRadius: BorderRadius.circular(2),
                           ),
                         ),
-                      );
-                    }).toList(),
+                      ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text(
+                            'Filters',
+                            style: TextStyle(
+                                fontSize: 18, fontWeight: FontWeight.bold),
+                          ),
+                          TextButton(
+                            onPressed: () {
+                              draft.reset();
+                              setModalState(() {});
+                            },
+                            child: const Text('Reset'),
+                          ),
+                        ],
+                      ),
+                      if (sortedSources.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        const Text(
+                          'Websites shown in Dashboard',
+                          style: TextStyle(
+                              fontWeight: FontWeight.w600, fontSize: 13),
+                        ),
+                        const SizedBox(height: 6),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: boxDecoration,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxHeight: 142),
+                            child: Scrollbar(
+                              controller: websitesScrollCtrl,
+                              thumbVisibility: true,
+                              child: SingleChildScrollView(
+                                controller: websitesScrollCtrl,
+                                primary: false,
+                                child: Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  children: [
+                                    FilterChip(
+                                      label: const Text('All'),
+                                      selected: draft.selectedSources.isEmpty,
+                                      onSelected: (_) {
+                                        draft.selectedSources.clear();
+                                        setModalState(() {});
+                                      },
+                                    ),
+                                    ...sortedSources.map((src) {
+                                      final selected = draft.selectedSources
+                                          .contains(src.id);
+                                      return FilterChip(
+                                        label: Text(src.name),
+                                        selected: selected,
+                                        onSelected: (val) {
+                                          if (val) {
+                                            draft.selectedSources.add(src.id);
+                                          } else {
+                                            draft.selectedSources
+                                                .remove(src.id);
+                                          }
+                                          setModalState(() {});
+                                        },
+                                      );
+                                    }),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      const SizedBox(height: 6),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Genres (tap: include -> exclude -> off)',
+                              style: TextStyle(
+                                  fontWeight: FontWeight.w600, fontSize: 13),
+                            ),
+                          ),
+                          SegmentedButton<bool>(
+                            segments: const [
+                              ButtonSegment(value: false, label: Text('OR')),
+                              ButtonSegment(value: true, label: Text('AND')),
+                            ],
+                            selected: {draft.genreMatchAll},
+                            onSelectionChanged: (val) {
+                              draft.genreMatchAll = val.first;
+                              setModalState(() {});
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        onTap: () {
+                          if (sheetCtrl.isAttached) {
+                            sheetCtrl.animateTo(
+                              0.88,
+                              duration: const Duration(milliseconds: 220),
+                              curve: Curves.easeOut,
+                            );
+                          }
+                        },
+                        onChanged: (v) => setModalState(() => genreQuery = v),
+                        decoration: InputDecoration(
+                          hintText: 'Search genres...',
+                          prefixIcon: const Icon(Icons.search, size: 18),
+                          isDense: true,
+                          filled: true,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: BorderSide.none,
+                          ),
+                          contentPadding:
+                              const EdgeInsets.symmetric(vertical: 8),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      if (distinctGenres.isEmpty)
+                        const Text(
+                          'No genres loaded yet from current items.',
+                          style: TextStyle(fontSize: 12, color: Colors.grey),
+                        )
+                      else if (filteredGenres.isEmpty)
+                        const Text(
+                          'No matching genres.',
+                          style: TextStyle(fontSize: 12, color: Colors.grey),
+                        )
+                      else
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: boxDecoration,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxHeight: 142),
+                            child: Scrollbar(
+                              controller: genresScrollCtrl,
+                              thumbVisibility: true,
+                              child: SingleChildScrollView(
+                                controller: genresScrollCtrl,
+                                primary: false,
+                                child: Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  children: filteredGenres.map((entry) {
+                                    final key = entry.key;
+                                    final isIncluded =
+                                        draft.includedGenres.contains(key);
+                                    final isExcluded =
+                                        draft.excludedGenres.contains(key);
+
+                                    Color? bg;
+                                    Color border = cs.outline;
+                                    IconData? icon;
+                                    if (isIncluded) {
+                                      bg = Colors.green.withValues(alpha: 0.25);
+                                      border = Colors.greenAccent.shade400;
+                                      icon = Icons.check;
+                                    } else if (isExcluded) {
+                                      bg = Colors.red.withValues(alpha: 0.25);
+                                      border = Colors.redAccent.shade200;
+                                      icon = Icons.close;
+                                    }
+
+                                    return InkWell(
+                                      borderRadius: BorderRadius.circular(16),
+                                      onTap: () {
+                                        if (!isIncluded && !isExcluded) {
+                                          draft.includedGenres.add(key);
+                                        } else if (isIncluded) {
+                                          draft.includedGenres.remove(key);
+                                          draft.excludedGenres.add(key);
+                                        } else {
+                                          draft.excludedGenres.remove(key);
+                                        }
+                                        setModalState(() {});
+                                      },
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 10, vertical: 6),
+                                        decoration: BoxDecoration(
+                                          color: bg ?? cs.surfaceContainerLow,
+                                          borderRadius:
+                                              BorderRadius.circular(16),
+                                          border: Border.all(color: border),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (icon != null) ...[
+                                              Icon(icon,
+                                                  size: 14, color: border),
+                                              const SizedBox(width: 4),
+                                            ],
+                                            Text(
+                                              entry.value,
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                color:
+                                                    (isIncluded || isExcluded)
+                                                        ? border
+                                                        : cs.onSurface,
+                                                fontWeight:
+                                                    (isIncluded || isExcluded)
+                                                        ? FontWeight.w600
+                                                        : FontWeight.normal,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  }).toList(),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      const SizedBox(height: 14),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('Chapters (Min - Max)',
+                              style: TextStyle(fontWeight: FontWeight.w600)),
+                          Text(
+                            '${draft.chapterRange.start.round()} - ${draft.chapterRange.end >= 1000 ? '1000+' : draft.chapterRange.end.round()}',
+                            style: const TextStyle(
+                                fontSize: 12, color: Colors.tealAccent),
+                          ),
+                        ],
+                      ),
+                      RangeSlider(
+                        values: draft.chapterRange,
+                        min: 0,
+                        max: 1000,
+                        divisions: 20,
+                        labels: RangeLabels(
+                          '${draft.chapterRange.start.round()}',
+                          draft.chapterRange.end >= 1000
+                              ? '1000+'
+                              : '${draft.chapterRange.end.round()}',
+                        ),
+                        onChanged: (values) {
+                          draft.chapterRange = values;
+                          setModalState(() {});
+                        },
+                      ),
+                      const SizedBox(height: 10),
+                      const Text('Type',
+                          style: TextStyle(fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        children: ['All', 'Manga', 'Manhwa', 'Manhua'].map((t) {
+                          return ChoiceChip(
+                            label: Text(t),
+                            selected: draft.typeFilter == t,
+                            onSelected: (_) {
+                              draft.typeFilter = t;
+                              setModalState(() {});
+                            },
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 14),
+                      const Text('Sort By',
+                          style: TextStyle(fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          'Default',
+                          'Last Updated',
+                          'Most Chapters',
+                          'Most Popular',
+                        ].map((s) {
+                          return ChoiceChip(
+                            label: Text(s),
+                            selected: draft.sortBy == s,
+                            onSelected: (_) {
+                              draft.sortBy = s;
+                              setModalState(() {});
+                            },
+                          );
+                        }).toList(),
+                      ),
+                    ],
                   ),
-                const SizedBox(height: 14),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text('Chapters (Min - Max)',
-                        style: TextStyle(fontWeight: FontWeight.w600)),
-                    Text(
-                      '${filter.chapterRange.start.round()} - ${filter.chapterRange.end >= 1000 ? '1000+' : filter.chapterRange.end.round()}',
-                      style: const TextStyle(
-                          fontSize: 12, color: Colors.tealAccent),
+                ),
+                SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 8, 18, 12),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        onPressed: () {
+                          final sourcesChanged =
+                              !filter.hasSameSources(draft);
+                          filter.copyFrom(draft);
+                          Navigator.of(ctx).pop();
+                          onChanged();
+                          if (sourcesChanged) {
+                            onSourcesChanged?.call();
+                          }
+                        },
+                        child: const Text('Apply Filters'),
+                      ),
                     ),
-                  ],
-                ),
-                RangeSlider(
-                  values: filter.chapterRange,
-                  min: 0,
-                  max: 1000,
-                  divisions: 20,
-                  labels: RangeLabels(
-                    '${filter.chapterRange.start.round()}',
-                    filter.chapterRange.end >= 1000
-                        ? '1000+'
-                        : '${filter.chapterRange.end.round()}',
                   ),
-                  onChanged: (values) {
-                    filter.chapterRange = values;
-                    onChanged();
-                    setModalState(() {});
-                  },
-                ),
-                const SizedBox(height: 10),
-                const Text('Type',
-                    style: TextStyle(fontWeight: FontWeight.w600)),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 8,
-                  children: ['All', 'Manga', 'Manhwa', 'Manhua'].map((t) {
-                    return ChoiceChip(
-                      label: Text(t),
-                      selected: filter.typeFilter == t,
-                      onSelected: (_) {
-                        filter.typeFilter = t;
-                        onChanged();
-                        setModalState(() {});
-                      },
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 14),
-                const Text('Sort By',
-                    style: TextStyle(fontWeight: FontWeight.w600)),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    'Default',
-                    'Last Updated',
-                    'Most Chapters',
-                    'Most Popular',
-                  ].map((s) {
-                    return ChoiceChip(
-                      label: Text(s),
-                      selected: filter.sortBy == s,
-                      onSelected: (_) {
-                        filter.sortBy = s;
-                        onChanged();
-                        setModalState(() {});
-                      },
-                    );
-                  }).toList(),
                 ),
               ],
             );

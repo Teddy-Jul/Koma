@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
+import '../engine/security.dart';
 import '../models/manga.dart';
 
 class LocalDb {
@@ -450,19 +451,79 @@ class LocalDb {
       return {'bookmarks': 0, 'history': 0, 'read_chapters': 0, 'custom_sources': 0};
     }
 
-    List<Map<String, dynamic>> asRows(String key) {
+    const int maxRowsPerTable = 5000;
+    List<Map<String, dynamic>> pickRows(
+      String key,
+      Set<String> allowedKeys, {
+      required List<String> requiredStrings,
+    }) {
       final raw = data[key];
       if (raw is! List) return const [];
-      return raw.whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList();
+      final out = <Map<String, dynamic>>[];
+      for (final item in raw.take(maxRowsPerTable)) {
+        if (item is! Map) continue;
+        final clean = <String, dynamic>{};
+        for (final k in allowedKeys) {
+          if (item.containsKey(k)) clean[k] = item[k];
+        }
+        final hasRequired = requiredStrings.every(
+          (req) => clean[req] is String && (clean[req] as String).isNotEmpty,
+        );
+        if (hasRequired) out.add(clean);
+      }
+      return out;
     }
 
-    final bookmarks = asRows('bookmarks');
-    final history = asRows('history');
-    final readChapters = asRows('read_chapters');
-    final customSources = asRows('custom_sources');
-    final settings = asRows('settings')
-        .where((row) => !_localOnlySettingKeys.contains(row['key']))
-        .toList();
+    final bookmarks = pickRows(
+      'bookmarks',
+      {
+        'manga_id',
+        'source_id',
+        'source_name',
+        'title',
+        'cover_url',
+        'last_known_chapter',
+        'last_chapter_number',
+        'updated_at',
+      },
+      requiredStrings: ['manga_id', 'source_id', 'title'],
+    );
+    final history = pickRows(
+      'history',
+      {
+        'manga_id',
+        'source_id',
+        'source_name',
+        'manga_title',
+        'cover_url',
+        'chapter_id',
+        'chapter_number',
+        'updated_at',
+      },
+      requiredStrings: ['manga_id', 'source_id', 'chapter_id'],
+    );
+    final readChapters = pickRows(
+      'read_chapters',
+      {'manga_id', 'source_id', 'chapter_id', 'read_at'},
+      requiredStrings: ['manga_id', 'source_id', 'chapter_id'],
+    );
+    final customSources = pickRows(
+      'custom_sources',
+      {'id', 'name', 'base_url', 'langs', 'description', 'preset'},
+      requiredStrings: ['id', 'name', 'base_url'],
+    ).where((row) {
+      try {
+        SecurityGuard.validateExternalUrl(row['base_url'] as String);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }).toList();
+    final settings = pickRows(
+      'settings',
+      {'key', 'value'},
+      requiredStrings: ['key'],
+    ).where((row) => !_localOnlySettingKeys.contains(row['key'])).toList();
 
     await database.transaction((txn) async {
       for (final row in bookmarks) {

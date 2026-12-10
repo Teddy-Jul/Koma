@@ -13,14 +13,10 @@ class SourcesScreen extends StatefulWidget {
   State<SourcesScreen> createState() => _SourcesScreenState();
 }
 
-class _SourcesScreenState extends State<SourcesScreen>
-    with SingleTickerProviderStateMixin {
-  late final TabController _tabCtrl;
+class _SourcesScreenState extends State<SourcesScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
   List<SourceStatusInfo> _installed = [];
-  List<CatalogSourceItem> _catalog = [];
   Set<String> _incognitoIds = {};
-  String _catalogLangFilter = 'ALL';
   String _query = '';
   bool _loading = true;
   String? _error;
@@ -28,18 +24,16 @@ class _SourcesScreenState extends State<SourcesScreen>
   @override
   void initState() {
     super.initState();
-    _tabCtrl = TabController(length: 2, vsync: this);
     _load();
   }
 
   @override
   void dispose() {
-    _tabCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _load({bool refreshRepo = false}) async {
+  Future<void> _load() async {
     setState(() {
       _loading = true;
       _error = null;
@@ -47,14 +41,12 @@ class _SourcesScreenState extends State<SourcesScreen>
     try {
       final results = await Future.wait([
         ApiClient.instance.getSources(),
-        ApiClient.instance.getCatalog(refresh: refreshRepo),
         LocalDb.instance.getIncognitoSources(),
       ]);
       if (mounted) {
         setState(() {
           _installed = results[0] as List<SourceStatusInfo>;
-          _catalog = results[1] as List<CatalogSourceItem>;
-          _incognitoIds = results[2] as Set<String>;
+          _incognitoIds = results[1] as Set<String>;
           _loading = false;
         });
       }
@@ -64,49 +56,6 @@ class _SourcesScreenState extends State<SourcesScreen>
           _error = e.toString();
           _loading = false;
         });
-      }
-    }
-  }
-
-  Future<void> _showAddRepoDialog() async {
-    final repoCtrl = TextEditingController();
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Add Extension Repo'),
-        content: TextField(
-          controller: repoCtrl,
-          decoration: const InputDecoration(
-            labelText: 'Repo JSON URL',
-            hintText: 'https://example.com/extensions.json',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Import'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || repoCtrl.text.trim().isEmpty) return;
-    try {
-      await ApiClient.instance.addExtensionRepo(repoCtrl.text.trim());
-      await _load(refreshRepo: true);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Extension repo imported!')),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to import repo: $e')),
-        );
       }
     }
   }
@@ -183,47 +132,16 @@ class _SourcesScreenState extends State<SourcesScreen>
           src.baseUrl.toLowerCase().contains(q);
     }).toList();
 
-    final availableCatalog = _catalog.where((c) {
-      if (c.installed) return false;
-      if (_catalogLangFilter != 'ALL' &&
-          !c.langs.contains(_catalogLangFilter.toLowerCase())) {
-        return false;
-      }
-      if (q.isNotEmpty &&
-          !c.name.toLowerCase().contains(q) &&
-          !c.description.toLowerCase().contains(q)) {
-        return false;
-      }
-      return true;
-    }).toList();
-
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Sources'),
+        title: Text('Sources (${_installed.length})'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            tooltip: 'Refresh Extension Repo',
-            onPressed: () => _load(refreshRepo: true),
-          ),
-          IconButton(
-            icon: const Icon(Icons.playlist_add),
-            tooltip: 'Add Extension Repo',
-            onPressed: _showAddRepoDialog,
-          ),
           IconButton(
             icon: const Icon(Icons.add_link),
             tooltip: 'Add Website by URL',
             onPressed: _showAddUrlDialog,
           ),
         ],
-        bottom: TabBar(
-          controller: _tabCtrl,
-          tabs: [
-            Tab(text: 'Installed (${_installed.length})'),
-            Tab(text: 'Available (${_catalog.where((c) => !c.installed).length})'),
-          ],
-        ),
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
@@ -246,7 +164,7 @@ class _SourcesScreenState extends State<SourcesScreen>
                         controller: _searchCtrl,
                         onChanged: (v) => setState(() => _query = v),
                         decoration: InputDecoration(
-                          hintText: 'Search websites...',
+                          hintText: 'Search installed websites...',
                           prefixIcon: const Icon(Icons.search),
                           suffixIcon: _query.isNotEmpty
                               ? IconButton(
@@ -267,13 +185,7 @@ class _SourcesScreenState extends State<SourcesScreen>
                       ),
                     ),
                     Expanded(
-                      child: TabBarView(
-                        controller: _tabCtrl,
-                        children: [
-                          _buildInstalledTab(filteredInstalled),
-                          _buildAvailableTab(availableCatalog),
-                        ],
-                      ),
+                      child: _buildInstalledTab(filteredInstalled),
                     ),
                   ],
                 ),
@@ -289,7 +201,7 @@ class _SourcesScreenState extends State<SourcesScreen>
           children: const [
             Center(
               child: Text(
-                'No installed websites match. Check the Available tab or tap Add URL.',
+                'No installed websites match. Tap the Add URL button above to add one.',
                 textAlign: TextAlign.center,
               ),
             ),
@@ -420,50 +332,6 @@ class _SourcesScreenState extends State<SourcesScreen>
             ),
           );
         },
-      ),
-    );
-  }
-
-  Widget _buildAvailableTab(List<CatalogSourceItem> list) {
-    return RefreshIndicator(
-      onRefresh: _load,
-      child: ListView(
-        padding: const EdgeInsets.all(12),
-        children: [
-          Wrap(
-            spacing: 6,
-            children: ['ALL', 'EN', 'ID'].map((l) {
-              return ChoiceChip(
-                label: Text(l, style: const TextStyle(fontSize: 12)),
-                visualDensity: VisualDensity.compact,
-                selected: _catalogLangFilter == l,
-                onSelected: (_) => setState(() => _catalogLangFilter = l),
-              );
-            }).toList(),
-          ),
-          const SizedBox(height: 8),
-          if (list.isEmpty)
-            const Padding(
-              padding: EdgeInsets.all(24),
-              child: Center(child: Text('No available sources match.')),
-            )
-          else
-            ...list.map((cat) => Card(
-                  child: ListTile(
-                    title: Text(cat.name),
-                    subtitle: Text(
-                      '${cat.langs.join(', ').toUpperCase()} • ${cat.description}',
-                    ),
-                    trailing: FilledButton.tonal(
-                      onPressed: () async {
-                        await ApiClient.instance.installCatalogSource(cat.id);
-                        await _load();
-                      },
-                      child: const Text('Install'),
-                    ),
-                  ),
-                )),
-        ],
       ),
     );
   }

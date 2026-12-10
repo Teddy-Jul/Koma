@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../services/api_client.dart';
 import '../services/app_logger.dart';
 import '../services/backup_service.dart';
 import '../services/local_db.dart';
@@ -14,7 +15,8 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   List<Map<String, dynamic>> _logs = [];
-  String _levelFilter = 'ALL';
+  List<String> _langs = ['id', 'en'];
+  String _readerMode = 'vertical';
   BackupFolderInfo _folderInfo = const BackupFolderInfo();
   int _intervalHours = 0;
   DateTime? _lastBackupAt;
@@ -23,6 +25,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
+    _loadPreferences();
     _loadLogs();
     _loadBackupSettings();
     AppLogger.instance.revision.addListener(_loadLogs);
@@ -34,8 +37,47 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.dispose();
   }
 
+  Future<void> _loadPreferences() async {
+    final savedLangs = await LocalDb.instance.getSetting('langs', 'id,en');
+    final mode = await LocalDb.instance.getSetting('reader_mode', 'vertical');
+    final parsedLangs = savedLangs
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (!mounted) return;
+    setState(() {
+      _langs = parsedLangs.isNotEmpty ? parsedLangs : ['id', 'en'];
+      _readerMode = mode == 'paged' ? 'paged' : 'vertical';
+    });
+  }
+
+  Future<void> _toggleLang(String code) async {
+    final next = List<String>.from(_langs);
+    if (next.contains(code)) {
+      if (next.length > 1) {
+        next.remove(code);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('At least one language must stay enabled.')),
+        );
+        return;
+      }
+    } else {
+      next.add(code);
+    }
+    setState(() => _langs = next);
+    await LocalDb.instance.setSetting('langs', next.join(','));
+    ApiClient.instance.langsRevision.value++;
+  }
+
+  Future<void> _setReaderMode(String mode) async {
+    setState(() => _readerMode = mode);
+    await LocalDb.instance.setSetting('reader_mode', mode);
+  }
+
   Future<void> _loadLogs() async {
-    final rows = await LocalDb.instance.getLogs(level: _levelFilter);
+    final rows = await LocalDb.instance.getLogs(level: 'ALL');
     if (mounted) setState(() => _logs = rows);
   }
 
@@ -125,7 +167,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() => _backupBusy = true);
     try {
       final counts = await BackupService.instance.restoreFromPicker();
-      if (counts != null && mounted) {
+      if (counts != null) {
+        await _loadPreferences();
+        ApiClient.instance.langsRevision.value++;
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -145,115 +190,275 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  Widget _buildBackupCard() {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.04),
-        borderRadius: BorderRadius.circular(12),
+  Widget _sectionHeader(String title) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 14, 4, 6),
+      child: Text(
+        title,
+        style: TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w700,
+          color: Theme.of(context).colorScheme.primary,
+        ),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Library Backup',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            'Saves bookmarks, history, read chapters, sources, and settings to a folder on your phone (keeps latest 5 files).',
-            style: TextStyle(fontSize: 12, color: Colors.grey[400]),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Backup Folder',
-                      style: TextStyle(fontSize: 12, color: Colors.grey),
-                    ),
-                    Text(
-                      _folderInfo.isConfigured
-                          ? (_folderInfo.name ?? 'Selected')
-                          : 'Not set',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w500),
-                    ),
-                  ],
+    );
+  }
+
+  Widget _buildSectionCard({required Widget child}) {
+    final cs = Theme.of(context).colorScheme;
+    return Material(
+      color: cs.surfaceContainerHighest.withValues(alpha: 0.35),
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.4)),
+      ),
+      child: child,
+    );
+  }
+
+  Widget _buildLanguageSection() {
+    return _buildSectionCard(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Content Languages',
+              style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Choose which languages appear in Dashboard and update checks.',
+              style: TextStyle(fontSize: 12, color: Colors.grey[400]),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              children: [
+                FilterChip(
+                  label: const Text('Indonesian (ID)'),
+                  selected: _langs.contains('id'),
+                  onSelected: (_) => _toggleLang('id'),
                 ),
-              ),
-              OutlinedButton.icon(
-                onPressed: _backupBusy ? null : _pickBackupFolder,
-                icon: const Icon(Icons.folder_open, size: 18),
-                label: const Text('Pick Folder'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text('Auto-Backup'),
-              DropdownButton<int>(
-                value: BackupService.intervalOptionsHours.contains(_intervalHours)
-                    ? _intervalHours
-                    : 0,
-                underline: const SizedBox.shrink(),
-                items: BackupService.intervalOptionsHours
-                    .map(
-                      (h) => DropdownMenuItem<int>(
-                        value: h,
-                        child: Text(_intervalLabel(h)),
+                FilterChip(
+                  label: const Text('English (EN)'),
+                  selected: _langs.contains('en'),
+                  onSelected: (_) => _toggleLang('en'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildReaderSection() {
+    return _buildSectionCard(
+      child: ListTile(
+        leading: const Icon(Icons.chrome_reader_mode_outlined),
+        title: const Text('Default Reading Mode'),
+        subtitle: Text(
+          _readerMode == 'vertical' ? 'Webtoon (Vertical)' : 'Paged',
+        ),
+        trailing: DropdownButton<String>(
+          value: _readerMode,
+          underline: const SizedBox.shrink(),
+          items: const [
+            DropdownMenuItem(value: 'vertical', child: Text('Webtoon')),
+            DropdownMenuItem(value: 'paged', child: Text('Paged')),
+          ],
+          onChanged: (v) {
+            if (v != null) _setReaderMode(v);
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSavesSection() {
+    return _buildSectionCard(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Saves bookmarks, history, read chapters, sources, and settings to your phone (keeps latest 5 files).',
+              style: TextStyle(fontSize: 12, color: Colors.grey[400]),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Backup Folder',
+                        style: TextStyle(fontSize: 12, color: Colors.grey),
                       ),
-                    )
-                    .toList(),
-                onChanged: _backupBusy
-                    ? null
-                    : (val) async {
-                        if (val == null) return;
-                        await BackupService.instance.setIntervalHours(val);
-                        if (mounted) setState(() => _intervalHours = val);
-                        if (val > 0 && _folderInfo.isConfigured) {
-                          await BackupService.instance.checkAndRunAutoBackup();
-                          await _loadBackupSettings();
-                        }
-                      },
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Text(
-            'Last backup: ${_formatLastBackup(_lastBackupAt)}',
-            style: TextStyle(fontSize: 12, color: Colors.grey[400]),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: FilledButton.icon(
-                  onPressed: (_backupBusy || !_folderInfo.isConfigured)
+                      Text(
+                        _folderInfo.isConfigured
+                            ? (_folderInfo.name ?? 'Selected')
+                            : 'Not set',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w500),
+                      ),
+                    ],
+                  ),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _backupBusy ? null : _pickBackupFolder,
+                  icon: const Icon(Icons.folder_open, size: 18),
+                  label: const Text('Pick Folder'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text('Auto-Backup'),
+                DropdownButton<int>(
+                  value: BackupService.intervalOptionsHours
+                          .contains(_intervalHours)
+                      ? _intervalHours
+                      : 0,
+                  underline: const SizedBox.shrink(),
+                  items: BackupService.intervalOptionsHours
+                      .map(
+                        (h) => DropdownMenuItem<int>(
+                          value: h,
+                          child: Text(_intervalLabel(h)),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: _backupBusy
                       ? null
-                      : _runBackupNow,
-                  icon: const Icon(Icons.save_alt, size: 18),
-                  label: const Text('Backup Now'),
+                      : (val) async {
+                          if (val == null) return;
+                          await BackupService.instance.setIntervalHours(val);
+                          if (mounted) setState(() => _intervalHours = val);
+                          if (val > 0 && _folderInfo.isConfigured) {
+                            await BackupService.instance.checkAndRunAutoBackup();
+                            await _loadBackupSettings();
+                          }
+                        },
                 ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _backupBusy ? null : _restoreBackup,
-                  icon: const Icon(Icons.restore, size: 18),
-                  label: const Text('Restore'),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Last backup: ${_formatLastBackup(_lastBackupAt)}',
+              style: TextStyle(fontSize: 12, color: Colors.grey[400]),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: (_backupBusy || !_folderInfo.isConfigured)
+                        ? null
+                        : _runBackupNow,
+                    icon: const Icon(Icons.save_alt, size: 18),
+                    label: const Text('Backup Now'),
+                  ),
                 ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _backupBusy ? null : _restoreBackup,
+                    icon: const Icon(Icons.restore, size: 18),
+                    label: const Text('Restore'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPrivacySection() {
+    return _buildSectionCard(
+      child: ListTile(
+        leading: const Icon(Icons.cookie_outlined),
+        title: const Text('Clear Cookies & Session Cache'),
+        subtitle: const Text(
+          'Force-delete all WebView and source cookies (including cf_clearance)',
+        ),
+        trailing: const Icon(Icons.delete_outline),
+        onTap: () async {
+          final confirmed = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('Clear All Cookies?'),
+              content: const Text(
+                'This will delete all saved WebView and website cookies and clear cached source feeds.',
               ),
-            ],
-          ),
-        ],
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: Colors.redAccent,
+                  ),
+                  onPressed: () => Navigator.of(ctx).pop(true),
+                  child: const Text('Clear'),
+                ),
+              ],
+            ),
+          );
+          if (confirmed != true) return;
+          await ApiClient.instance.clearAllCookies();
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('All WebView and source cookies cleared'),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildLogsSection() {
+    final errorCount =
+        _logs.where((l) => (l['level'] as String?) == 'ERROR').length;
+    final warnCount =
+        _logs.where((l) => (l['level'] as String?) == 'WARN').length;
+    final summary = _logs.isEmpty
+        ? 'No logs recorded yet'
+        : '${_logs.length} entries ($errorCount errors, $warnCount warnings)';
+
+    return _buildSectionCard(
+      child: ListTile(
+        leading: const Icon(Icons.receipt_long_outlined),
+        title: const Text('App Logs'),
+        subtitle: Text(summary),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () {
+          Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => const _AppLogsScreen()),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildAboutSection() {
+    return _buildSectionCard(
+      child: const ListTile(
+        leading: Icon(Icons.info_outline),
+        title: Text('Koma'),
+        subtitle: Text('Version 1.0.1'),
       ),
     );
   }
@@ -261,49 +466,91 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Settings & Logs')),
+      appBar: AppBar(title: const Text('Settings')),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(14, 4, 14, 24),
+        children: [
+          _sectionHeader('Language'),
+          _buildLanguageSection(),
+          _sectionHeader('Reader'),
+          _buildReaderSection(),
+          _sectionHeader('Saves & Backup'),
+          _buildSavesSection(),
+          _sectionHeader('Privacy & Cookies'),
+          _buildPrivacySection(),
+          _sectionHeader('Logs & Diagnostics'),
+          _buildLogsSection(),
+          _sectionHeader('About'),
+          _buildAboutSection(),
+        ],
+      ),
+    );
+  }
+}
+
+class _AppLogsScreen extends StatefulWidget {
+  const _AppLogsScreen();
+
+  @override
+  State<_AppLogsScreen> createState() => _AppLogsScreenState();
+}
+
+class _AppLogsScreenState extends State<_AppLogsScreen> {
+  List<Map<String, dynamic>> _logs = [];
+  String _levelFilter = 'ALL';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadLogs();
+    AppLogger.instance.revision.addListener(_loadLogs);
+  }
+
+  @override
+  void dispose() {
+    AppLogger.instance.revision.removeListener(_loadLogs);
+    super.dispose();
+  }
+
+  Future<void> _loadLogs() async {
+    final rows = await LocalDb.instance.getLogs(level: _levelFilter);
+    if (mounted) setState(() => _logs = rows);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('App Logs'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.copy, size: 20),
+            tooltip: 'Copy all logs',
+            onPressed: () async {
+              final text = _logs
+                  .map((l) => '[${l['level']}][${l['tag']}] ${l['message']}')
+                  .join('\n');
+              await Clipboard.setData(ClipboardData(text: text));
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Logs copied')),
+                );
+              }
+            },
+          ),
+          IconButton(
+            icon: const Icon(Icons.delete_sweep, size: 20),
+            tooltip: 'Clear logs',
+            onPressed: () async {
+              await LocalDb.instance.clearLogs();
+              await _loadLogs();
+            },
+          ),
+        ],
+      ),
       body: ListView(
         padding: const EdgeInsets.all(14),
         children: [
-          _buildBackupCard(),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text(
-                'App Logs',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-              ),
-              Row(
-                children: [
-                  IconButton(
-                    icon: const Icon(Icons.copy, size: 20),
-                    tooltip: 'Copy all logs',
-                    onPressed: () async {
-                      final text = _logs
-                          .map((l) =>
-                              '[${l['level']}][${l['tag']}] ${l['message']}')
-                          .join('\n');
-                      await Clipboard.setData(ClipboardData(text: text));
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Logs copied')),
-                        );
-                      }
-                    },
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.delete_sweep, size: 20),
-                    tooltip: 'Clear logs',
-                    onPressed: () async {
-                      await LocalDb.instance.clearLogs();
-                      await _loadLogs();
-                    },
-                  ),
-                ],
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
           Wrap(
             spacing: 6,
             children: ['ALL', 'ERROR', 'WARN', 'INFO'].map((lvl) {
