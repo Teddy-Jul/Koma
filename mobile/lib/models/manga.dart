@@ -58,6 +58,8 @@ class MangaSummary {
   MangaSummary copyWith({
     String? latestChapter,
     double? chapterNumber,
+    String? mangaType,
+    List<String>? genres,
   }) =>
       MangaSummary(
         id: id,
@@ -67,10 +69,10 @@ class MangaSummary {
         coverUrl: coverUrl,
         latestChapter: latestChapter ?? this.latestChapter,
         chapterNumber: chapterNumber ?? this.chapterNumber,
-        mangaType: mangaType,
+        mangaType: mangaType ?? this.mangaType,
         status: status,
         langs: langs,
-        genres: genres,
+        genres: genres ?? this.genres,
         altTitles: altTitles,
         alternatives: alternatives,
       );

@@ -12,6 +12,19 @@ abstract class MangaSource {
 
   void clearCachedCookies() {}
 
+  String activeSort = 'Default';
+  String activeType = 'All';
+
+  List<String> availableSortsFor(List<MangaSummary> items) => <String>[
+        'Default',
+        if (items.any((m) => m.latestChapter != null && m.latestChapter!.isNotEmpty))
+          'Last Updated',
+        if (items.any((m) => m.chapterNumber > 0)) 'Most Chapters',
+      ];
+
+  bool hasServerSort(String sort) => false;
+  bool hasServerType(String type) => false;
+
   Future<List<MangaSummary>> getLatest(int page, List<String> langs);
   Future<List<MangaSummary>> search(String query, int page, List<String> langs);
   Future<MangaDetail> getMangaDetails(

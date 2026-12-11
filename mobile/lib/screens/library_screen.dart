@@ -5,6 +5,7 @@ import '../models/manga.dart';
 import '../services/api_client.dart';
 import '../services/local_db.dart';
 import '../services/notification_service.dart';
+import '../widgets/group_dialogs.dart';
 import 'manga_detail_screen.dart';
 
 class LibraryScreen extends StatefulWidget {
@@ -19,6 +20,9 @@ class _LibraryScreenState extends State<LibraryScreen>
   late final TabController _tabCtrl;
   List<BookmarkItem> _bookmarks = [];
   List<HistoryItem> _history = [];
+  List<String> _groups = [];
+  Map<String, String> _groupMap = {};
+  String _groupMode = 'none'; // 'none', 'custom', 'source'
   final Set<String> _selectedKeys = {};
   bool _checkingUpdates = false;
 
@@ -76,6 +80,29 @@ class _LibraryScreenState extends State<LibraryScreen>
     }
   }
 
+  Future<void> _moveSelectedToGroup() async {
+    if (_selectedKeys.isEmpty) return;
+    final res = await showPickGroupSheet(
+      context,
+      namespace: 'library',
+      groups: _groups,
+    );
+    if (!res.picked) return;
+    for (final key in _selectedKeys) {
+      await LocalDb.instance.setItemGroup('library', key, res.group);
+    }
+    if (mounted) {
+      setState(() {
+        _selectedKeys.clear();
+        if (_groupMode == 'none' && res.group != null) {
+          _groupMode = 'custom';
+          LocalDb.instance.setSetting('library_group_mode', 'custom').ignore();
+        }
+      });
+    }
+    await _loadData();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -119,12 +146,20 @@ class _LibraryScreenState extends State<LibraryScreen>
   }
 
   Future<void> _loadData() async {
-    final bms = await LocalDb.instance.getBookmarks();
-    final hist = await LocalDb.instance.getHistory();
+    final results = await Future.wait([
+      LocalDb.instance.getBookmarks(),
+      LocalDb.instance.getHistory(),
+      LocalDb.instance.getGroups('library'),
+      LocalDb.instance.getGroupMap('library'),
+      LocalDb.instance.getSetting('library_group_mode', 'none'),
+    ]);
     if (mounted) {
       setState(() {
-        _bookmarks = bms;
-        _history = hist;
+        _bookmarks = results[0] as List<BookmarkItem>;
+        _history = results[1] as List<HistoryItem>;
+        _groups = results[2] as List<String>;
+        _groupMap = results[3] as Map<String, String>;
+        _groupMode = results[4] as String;
       });
     }
   }
@@ -170,6 +205,12 @@ class _LibraryScreenState extends State<LibraryScreen>
         ),
         actions: _selecting
             ? [
+                if (_tabCtrl.index == 0)
+                  IconButton(
+                    icon: const Icon(Icons.drive_file_move_outlined),
+                    tooltip: 'Move to group',
+                    onPressed: _moveSelectedToGroup,
+                  ),
                 IconButton(
                   icon: const Icon(Icons.select_all),
                   tooltip: 'Select all',
@@ -182,6 +223,49 @@ class _LibraryScreenState extends State<LibraryScreen>
                 ),
               ]
             : [
+                PopupMenuButton<String>(
+                  icon: Icon(
+                    _groupMode == 'none'
+                        ? Icons.workspaces_outlined
+                        : Icons.workspaces,
+                    color: _groupMode == 'none' ? null : Colors.tealAccent,
+                  ),
+                  tooltip: 'Group items',
+                  onSelected: (val) async {
+                    if (val == 'manage') {
+                      final changed = await showManageGroupsDialog(
+                        context,
+                        namespace: 'library',
+                      );
+                      if (changed) await _loadData();
+                      return;
+                    }
+                    setState(() => _groupMode = val);
+                    await LocalDb.instance.setSetting('library_group_mode', val);
+                  },
+                  itemBuilder: (_) => [
+                    CheckedPopupMenuItem(
+                      value: 'none',
+                      checked: _groupMode == 'none',
+                      child: const Text('No Grouping'),
+                    ),
+                    CheckedPopupMenuItem(
+                      value: 'custom',
+                      checked: _groupMode == 'custom',
+                      child: const Text('Group by Custom Folder'),
+                    ),
+                    CheckedPopupMenuItem(
+                      value: 'source',
+                      checked: _groupMode == 'source',
+                      child: const Text('Group by Source'),
+                    ),
+                    const PopupMenuDivider(),
+                    const PopupMenuItem(
+                      value: 'manage',
+                      child: Text('Manage Groups...'),
+                    ),
+                  ],
+                ),
                 if (_tabCtrl.index == 1 && _history.isNotEmpty)
                   IconButton(
                     icon: const Icon(Icons.delete_sweep_outlined),
@@ -230,6 +314,66 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
   }
 
+  Widget _buildBookmarkTile(
+    BookmarkItem bm,
+    Map<String, HistoryItem> historyByKey,
+  ) {
+    final key = _itemKey(bm.sourceId, bm.mangaId);
+    final hist = historyByKey[key];
+    final selected = _selectedKeys.contains(key);
+    final chapterInfo = hist != null
+        ? (bm.lastKnownChapter != null &&
+                bm.lastKnownChapter != 'Ch. ${hist.chapterNumber}'
+            ? 'Read Ch. ${hist.chapterNumber} (Latest: ${bm.lastKnownChapter})'
+            : 'Read Ch. ${hist.chapterNumber}')
+        : bm.lastKnownChapter;
+    return ListTile(
+      selected: selected,
+      leading: ClipRRect(
+        borderRadius: BorderRadius.circular(6),
+        child: SizedBox(
+          width: 46,
+          height: 64,
+          child: bm.coverUrl.isNotEmpty
+              ? CachedNetworkImage(
+                  imageUrl: bm.coverUrl,
+                  httpHeaders: ApiClient.instance.imageHeadersFor(bm.sourceId),
+                  fit: BoxFit.cover,
+                )
+              : Container(color: Colors.black26),
+        ),
+      ),
+      title: Text(bm.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: Text(
+        '${bm.sourceName}${chapterInfo != null ? ' • $chapterInfo' : ''}',
+      ),
+      trailing: _selecting
+          ? Checkbox(
+              value: selected,
+              onChanged: (_) => _toggleSelect(key),
+            )
+          : const Icon(Icons.chevron_right),
+      onLongPress: () => _toggleSelect(key),
+      onTap: () async {
+        if (_selecting) {
+          _toggleSelect(key);
+          return;
+        }
+        await Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => MangaDetailScreen(
+              sourceId: bm.sourceId,
+              mangaId: bm.mangaId,
+              initialTitle: bm.title,
+              initialCover: bm.coverUrl,
+            ),
+          ),
+        );
+        await _loadData();
+      },
+    );
+  }
+
   Widget _buildBookmarks() {
     if (_bookmarks.isEmpty) {
       return const Center(
@@ -239,66 +383,62 @@ class _LibraryScreenState extends State<LibraryScreen>
     final historyByKey = <String, HistoryItem>{
       for (final h in _history) _itemKey(h.sourceId, h.mangaId): h,
     };
+    if (_groupMode == 'none') {
+      return RefreshIndicator(
+        onRefresh: _checkUpdates,
+        child: ListView.builder(
+          itemCount: _bookmarks.length,
+          itemBuilder: (context, idx) =>
+              _buildBookmarkTile(_bookmarks[idx], historyByKey),
+        ),
+      );
+    }
+
+    final grouped = <String, List<BookmarkItem>>{};
+    if (_groupMode == 'custom') {
+      for (final g in _groups) {
+        grouped[g] = [];
+      }
+      for (final bm in _bookmarks) {
+        final key = _itemKey(bm.sourceId, bm.mangaId);
+        final g = _groupMap[key];
+        final label = (g != null && g.isNotEmpty) ? g : 'Ungrouped';
+        grouped.putIfAbsent(label, () => []).add(bm);
+      }
+    } else {
+      for (final bm in _bookmarks) {
+        grouped.putIfAbsent(bm.sourceName, () => []).add(bm);
+      }
+    }
+    final entries = grouped.entries
+        .where((e) => e.value.isNotEmpty || _groupMode == 'custom')
+        .toList();
+
     return RefreshIndicator(
       onRefresh: _checkUpdates,
       child: ListView.builder(
-        itemCount: _bookmarks.length,
+        itemCount: entries.length,
         itemBuilder: (context, idx) {
-          final bm = _bookmarks[idx];
-          final key = _itemKey(bm.sourceId, bm.mangaId);
-          final hist = historyByKey[key];
-          final selected = _selectedKeys.contains(key);
-          final chapterInfo = hist != null
-              ? (bm.lastKnownChapter != null &&
-                      bm.lastKnownChapter != 'Ch. ${hist.chapterNumber}'
-                  ? 'Read Ch. ${hist.chapterNumber} (Latest: ${bm.lastKnownChapter})'
-                  : 'Read Ch. ${hist.chapterNumber}')
-              : bm.lastKnownChapter;
-          return ListTile(
-            selected: selected,
-            leading: ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: SizedBox(
-                width: 46,
-                height: 64,
-                child: bm.coverUrl.isNotEmpty
-                    ? CachedNetworkImage(
-                        imageUrl: bm.coverUrl,
-                        httpHeaders:
-                            ApiClient.instance.imageHeadersFor(bm.sourceId),
-                        fit: BoxFit.cover,
-                      )
-                    : Container(color: Colors.black26),
-              ),
+          final entry = entries[idx];
+          return ExpansionTile(
+            initiallyExpanded: true,
+            leading: Icon(
+              _groupMode == 'source'
+                  ? Icons.public
+                  : (entry.key == 'Ungrouped'
+                      ? Icons.folder_off_outlined
+                      : Icons.folder_outlined),
+              size: 20,
+              color: Colors.tealAccent,
             ),
-            title: Text(bm.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: Text(
-              '${bm.sourceName}${chapterInfo != null ? ' • $chapterInfo' : ''}',
+            title: Text(
+              '${entry.key} (${entry.value.length})',
+              style: const TextStyle(fontWeight: FontWeight.w600),
             ),
-            trailing: _selecting
-                ? Checkbox(
-                    value: selected,
-                    onChanged: (_) => _toggleSelect(key),
-                  )
-                : const Icon(Icons.chevron_right),
-            onLongPress: () => _toggleSelect(key),
-            onTap: () async {
-              if (_selecting) {
-                _toggleSelect(key);
-                return;
-              }
-              await Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => MangaDetailScreen(
-                    sourceId: bm.sourceId,
-                    mangaId: bm.mangaId,
-                    initialTitle: bm.title,
-                    initialCover: bm.coverUrl,
-                  ),
-                ),
-              );
-              await _loadData();
-            },
+            children: [
+              for (final bm in entry.value)
+                _buildBookmarkTile(bm, historyByKey),
+            ],
           );
         },
       ),

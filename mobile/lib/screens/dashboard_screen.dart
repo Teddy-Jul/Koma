@@ -37,12 +37,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _initAndLoad();
     ApiClient.instance.sourcesRevision.addListener(_onSourcesChanged);
     ApiClient.instance.langsRevision.addListener(_onLangsChanged);
+    ApiClient.instance.nsfwRevision.addListener(_onNsfwChanged);
   }
 
   @override
   void dispose() {
     ApiClient.instance.sourcesRevision.removeListener(_onSourcesChanged);
     ApiClient.instance.langsRevision.removeListener(_onLangsChanged);
+    ApiClient.instance.nsfwRevision.removeListener(_onNsfwChanged);
     _scrollCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
@@ -67,10 +69,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _initAndLoad();
   }
 
+  void _onNsfwChanged() {
+    LocalDb.instance.getSetting('hide_nsfw', 'false').then((val) {
+      if (mounted) {
+        setState(() => _filter.hideNsfw = val == 'true');
+      }
+    });
+  }
+
   Future<void> _initAndLoad() async {
     final savedLayout = await LocalDb.instance.getSetting('browse_layout', 'grid');
+    final hideNsfw = await LocalDb.instance.getSetting('hide_nsfw', 'false');
     if (mounted) {
-      setState(() => _layout = BrowseLayoutMode.fromString(savedLayout));
+      setState(() {
+        _layout = BrowseLayoutMode.fromString(savedLayout);
+        _filter.hideNsfw = hideNsfw == 'true';
+      });
     }
     final savedLangs = await LocalDb.instance.getSetting('langs', 'id,en');
     _selectedLangs = savedLangs
@@ -214,7 +228,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
       items: _items,
       filter: _filter,
       availableSources: _sources,
-      onChanged: () => setState(() {}),
+      showGenres: false,
+      onChanged: () {
+        LocalDb.instance
+            .setSetting('hide_nsfw', _filter.hideNsfw.toString())
+            .ignore();
+        ApiClient.instance.nsfwRevision.value++;
+        setState(() {});
+      },
       onSourcesChanged: () async {
         await LocalDb.instance.setSetting(
           'dashboard_sources',

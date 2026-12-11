@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../engine/manga_source.dart';
 import '../models/manga.dart';
 import '../services/api_client.dart';
 import '../services/local_db.dart';
@@ -30,6 +31,7 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
   bool _loadingMore = false;
   bool _hasMore = true;
   int _enrichGen = 0;
+  int _autoLoadAttempts = 0;
   String? _error;
 
   @override
@@ -59,8 +61,12 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
 
   Future<void> _initAndLoad() async {
     final savedLayout = await LocalDb.instance.getSetting('browse_layout', 'grid');
+    final hideNsfw = await LocalDb.instance.getSetting('hide_nsfw', 'false');
     if (mounted) {
-      setState(() => _layout = BrowseLayoutMode.fromString(savedLayout));
+      setState(() {
+        _layout = BrowseLayoutMode.fromString(savedLayout);
+        _filter.hideNsfw = hideNsfw == 'true';
+      });
     }
     final saved = await LocalDb.instance.getSetting('langs', 'id,en');
     _langs = saved
@@ -71,13 +77,17 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
     await _load();
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool forceRefresh = false}) async {
+    if (forceRefresh) {
+      ApiClient.instance.clearCacheForSource(widget.source.id);
+    }
     if (mounted) {
       setState(() {
         _loading = true;
         _error = null;
         _page = 1;
         _hasMore = true;
+        _autoLoadAttempts = 0;
       });
     }
     try {
@@ -98,6 +108,7 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
           _hasMore = res.items.isNotEmpty;
         });
         _enrichMissingChapters(res.items, reset: true);
+        _maybeAutoLoadMoreForFilter();
       }
     } catch (e) {
       if (mounted) {
@@ -132,6 +143,7 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
         if (fresh.isEmpty) _hasMore = false;
       });
       _enrichMissingChapters(fresh);
+      _maybeAutoLoadMoreForFilter();
     } catch (_) {
       if (mounted) {
         setState(() => _loadingMore = false);
@@ -145,8 +157,12 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
   }) {
     final gen = reset ? ++_enrichGen : _enrichGen;
     final queue = candidates
-        .where((m) => m.latestChapter == null || m.latestChapter!.isEmpty)
-        .take(12)
+        .where((m) =>
+            m.latestChapter == null ||
+            m.latestChapter!.isEmpty ||
+            m.genres.isEmpty ||
+            m.mangaType == 'Unknown')
+        .take(30)
         .toList();
     if (queue.isEmpty) return;
 
@@ -163,12 +179,22 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
               )
               .timeout(const Duration(seconds: 8));
           if (!mounted || gen != _enrichGen) return;
-          if (detail.chapters.isNotEmpty) {
-            final latest = detail.chapters.first;
-            final num = double.tryParse(latest.number) ?? 0.0;
+          final hasNewChapters =
+              (item.latestChapter == null || item.latestChapter!.isEmpty) &&
+              detail.chapters.isNotEmpty;
+          final hasNewGenres = item.genres.isEmpty && detail.genres.isNotEmpty;
+          final hasNewType =
+              item.mangaType == 'Unknown' && detail.mangaType != 'Unknown';
+          if (hasNewChapters || hasNewGenres || hasNewType) {
+            final latest = detail.chapters.isNotEmpty ? detail.chapters.first : null;
+            final num = latest != null
+                ? (double.tryParse(latest.number) ?? 0.0)
+                : item.chapterNumber;
             final updated = item.copyWith(
-              latestChapter: 'Chapter ${latest.number}',
-              chapterNumber: num,
+              latestChapter: hasNewChapters ? 'Chapter ${latest!.number}' : null,
+              chapterNumber: hasNewChapters ? num : null,
+              mangaType: hasNewType ? detail.mangaType : null,
+              genres: hasNewGenres ? detail.genres : null,
             );
             setState(() {
               _items = [
@@ -194,12 +220,74 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
   }
 
   void _openFilterSheet() {
+    final source = SourceRegistry.instance.get(widget.source.id);
     showMangaFilterSheet(
       context: context,
       items: _items,
       filter: _filter,
-      onChanged: () => setState(() {}),
+      sortOptions: source?.availableSortsFor(_items),
+      onChanged: () {
+        LocalDb.instance
+            .setSetting('hide_nsfw', _filter.hideNsfw.toString())
+            .ignore();
+        if (source != null &&
+            (source.activeSort != _filter.sortBy ||
+                source.activeType != _filter.typeFilter)) {
+          final prevSort = source.activeSort;
+          final prevType = source.activeType;
+          source.activeSort = _filter.sortBy;
+          source.activeType = _filter.typeFilter;
+          if (source.hasServerSort(_filter.sortBy) ||
+              source.hasServerSort(prevSort) ||
+              source.hasServerType(_filter.typeFilter) ||
+              source.hasServerType(prevType)) {
+            _load(forceRefresh: true);
+            return;
+          }
+        }
+        setState(() {});
+        _autoLoadAttempts = 0;
+        if (_filter.hideNsfw) {
+          _enrichMissingChapters(_items, reset: true);
+        }
+        _maybeAutoLoadMoreForFilter();
+      },
     );
+  }
+
+  void _onTypeChipSelected(String type) {
+    if (_filter.typeFilter == type) return;
+    setState(() => _filter.typeFilter = type);
+    final source = SourceRegistry.instance.get(widget.source.id);
+    if (source != null) {
+      final prevType = source.activeType;
+      source.activeType = type;
+      if (source.hasServerType(type) || source.hasServerType(prevType)) {
+        _load(forceRefresh: true);
+        return;
+      }
+    }
+    _autoLoadAttempts = 0;
+    if (type != 'All') {
+      _enrichMissingChapters(_items, reset: true);
+    }
+    _maybeAutoLoadMoreForFilter();
+  }
+
+  void _maybeAutoLoadMoreForFilter() {
+    if (!mounted || _loading || _loadingMore || !_hasMore) return;
+    if (_filter.typeFilter == 'All' &&
+        !_filter.hideNsfw &&
+        _filter.includedGenres.isEmpty &&
+        _filter.excludedGenres.isEmpty) {
+      return;
+    }
+    if (_autoLoadAttempts >= 5) return;
+    final visibleCount = applyMangaFilters(_items, _filter).length;
+    if (visibleCount < 10) {
+      _autoLoadAttempts++;
+      _loadMore();
+    }
   }
 
   Future<void> _openWebView() async {
@@ -224,6 +312,11 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
       appBar: AppBar(
         title: Text(widget.source.name),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            tooltip: 'Refresh',
+            onPressed: _loading ? null : () => _load(forceRefresh: true),
+          ),
           IconButton(
             icon: Icon(_layout.icon),
             tooltip: _layout.label,
@@ -284,7 +377,7 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
                   child: ChoiceChip(
                     label: Text(t),
                     selected: _filter.typeFilter == t,
-                    onSelected: (_) => setState(() => _filter.typeFilter = t),
+                    onSelected: (_) => _onTypeChipSelected(t),
                   ),
                 );
               }).toList(),
@@ -292,7 +385,7 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
           ),
           Expanded(
             child: RefreshIndicator(
-              onRefresh: _load,
+              onRefresh: () => _load(forceRefresh: true),
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
                   : _error != null

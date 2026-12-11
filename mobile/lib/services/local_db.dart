@@ -427,6 +427,65 @@ class LocalDb {
     );
   }
 
+  // --- Custom Groups (Library & Sources) ---
+  Future<List<String>> getGroups(String namespace) async {
+    final raw = await getSetting('groups_$namespace', '[]');
+    try {
+      final list = (jsonDecode(raw) as List<dynamic>)
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      return list;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> addGroup(String namespace, String name) async {
+    final clean = name.trim();
+    if (clean.isEmpty) return;
+    final groups = await getGroups(namespace);
+    if (!groups.any((g) => g.toLowerCase() == clean.toLowerCase())) {
+      groups.add(clean);
+      await setSetting('groups_$namespace', jsonEncode(groups));
+    }
+  }
+
+  Future<void> removeGroup(String namespace, String name) async {
+    final groups = await getGroups(namespace);
+    groups.removeWhere((g) => g == name);
+    await setSetting('groups_$namespace', jsonEncode(groups));
+    final map = await getGroupMap(namespace);
+    map.removeWhere((_, v) => v == name);
+    await setSetting('group_map_$namespace', jsonEncode(map));
+  }
+
+  Future<Map<String, String>> getGroupMap(String namespace) async {
+    final raw = await getSetting('group_map_$namespace', '{}');
+    try {
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      return decoded.map((k, v) => MapEntry(k, v.toString()));
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> setItemGroup(
+    String namespace,
+    String itemKey,
+    String? groupName,
+  ) async {
+    final map = await getGroupMap(namespace);
+    final clean = groupName?.trim() ?? '';
+    if (clean.isEmpty) {
+      map.remove(itemKey);
+    } else {
+      await addGroup(namespace, clean);
+      map[itemKey] = clean;
+    }
+    await setSetting('group_map_$namespace', jsonEncode(map));
+  }
+
   // --- App Logs ---
   Future<void> insertLog(String level, String tag, String message) async {
     final database = await db;

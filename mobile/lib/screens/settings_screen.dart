@@ -17,6 +17,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   List<Map<String, dynamic>> _logs = [];
   List<String> _langs = ['id', 'en'];
   String _readerMode = 'vertical';
+  bool _hideNsfw = false;
   BackupFolderInfo _folderInfo = const BackupFolderInfo();
   int _intervalHours = 0;
   DateTime? _lastBackupAt;
@@ -40,6 +41,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _loadPreferences() async {
     final savedLangs = await LocalDb.instance.getSetting('langs', 'id,en');
     final mode = await LocalDb.instance.getSetting('reader_mode', 'vertical');
+    final hideNsfw = await LocalDb.instance.getSetting('hide_nsfw', 'false');
     final parsedLangs = savedLangs
         .split(',')
         .map((s) => s.trim().toLowerCase())
@@ -49,6 +51,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() {
       _langs = parsedLangs.isNotEmpty ? parsedLangs : ['id', 'en'];
       _readerMode = mode == 'paged' ? 'paged' : 'vertical';
+      _hideNsfw = hideNsfw == 'true';
     });
   }
 
@@ -248,6 +251,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onSelected: (_) => _toggleLang('en'),
                 ),
               ],
+            ),
+            const Divider(height: 22),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                'Hide NSFW / 18+ Content',
+                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+              ),
+              subtitle: const Text(
+                'Hide adult, ecchi, smut, and 18+ comics from Dashboard and Sources',
+                style: TextStyle(fontSize: 12),
+              ),
+              value: _hideNsfw,
+              onChanged: (v) async {
+                setState(() => _hideNsfw = v);
+                await LocalDb.instance.setSetting('hide_nsfw', v.toString());
+                ApiClient.instance.nsfwRevision.value++;
+              },
             ),
           ],
         ),

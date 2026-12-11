@@ -61,7 +61,8 @@ class WebViewFetcher {
     String url, {
     Duration timeout = const Duration(seconds: 15),
     Duration waitAfterLoad = const Duration(milliseconds: 500),
-    Duration maxContentWait = const Duration(seconds: 5),
+    Duration maxContentWait = const Duration(seconds: 8),
+    bool waitForChapters = false,
   }) {
     final task = _queue.then(
       (_) => _runFetch(
@@ -69,6 +70,7 @@ class WebViewFetcher {
         timeout: timeout,
         waitAfterLoad: waitAfterLoad,
         maxContentWait: maxContentWait,
+        waitForChapters: waitForChapters,
       ),
     );
     // Keep queue moving even if one request throws
@@ -81,6 +83,7 @@ class WebViewFetcher {
     required Duration timeout,
     required Duration waitAfterLoad,
     required Duration maxContentWait,
+    required bool waitForChapters,
   }) async {
     if (!isSupported) return null;
     final uri = SecurityGuard.validateExternalUrl(url);
@@ -129,11 +132,15 @@ class WebViewFetcher {
       await Future<void>.delayed(waitAfterLoad);
       final deadline = DateTime.now().add(maxContentWait);
       while (DateTime.now().isBefore(deadline)) {
-        final countRaw = await ctrl.runJavaScriptReturningResult(
-          "document.querySelectorAll('a[href*=\"/series/\"], a[href*=\"/manga/\"], a[href*=\"/komik/\"], a[href*=\"/comic/\"], a[href*=\"/title/\"], a[href*=\"/chapter\"], main img, article img').length",
-        );
+        final pollJs = waitForChapters
+            ? "Array.from(document.querySelectorAll('a[href*=\"chapter\"], a[href*=\"/ch-\"], a[href*=\"/ch/\"], .wp-manga-chapter a')).filter(el => !el.closest('nav, header, footer')).length"
+            : "Array.from(document.querySelectorAll('a[href*=\"/series/\"], a[href*=\"/manga/\"], a[href*=\"/komik/\"], a[href*=\"/comic/\"], a[href*=\"/title/\"], a[href*=\"/chapter\"], img')).filter(el => { if (el.closest('nav, header, footer')) return false; if (el.tagName === 'IMG') { const s = (el.getAttribute('src') || '').toLowerCase(); return s && !s.includes('icon') && !s.includes('logo') && !s.endsWith('.svg'); } const h = el.getAttribute('href') || ''; return !h.includes('/type/') && !h.endsWith('/list') && !h.includes('/library') && !h.includes('/genre'); }).length";
+        final countRaw = await ctrl.runJavaScriptReturningResult(pollJs);
         final count = int.tryParse(countRaw.toString()) ?? 0;
-        if (count >= 5) break;
+        if (count >= (waitForChapters ? 1 : 8)) {
+          await Future<void>.delayed(const Duration(milliseconds: 600));
+          break;
+        }
         await Future<void>.delayed(const Duration(milliseconds: 450));
       }
       final raw = await ctrl.runJavaScriptReturningResult(

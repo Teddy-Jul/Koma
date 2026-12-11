@@ -1,8 +1,12 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 
 import '../engine/compare.dart';
 import '../engine/custom_source.dart';
+import '../engine/http_client.dart';
 import '../engine/manga_source.dart';
+import '../engine/security.dart';
 import '../engine/webview_fetcher.dart';
 import '../models/manga.dart';
 import 'app_logger.dart';
@@ -13,6 +17,24 @@ class MangaListResult {
   final List<String> warnings;
 
   const MangaListResult({required this.items, required this.warnings});
+}
+
+class SimilarSeriesItem {
+  final String id;
+  final String title;
+  final List<String> altTitles;
+  final String coverUrl;
+  final String subtitle;
+  final String canonicalUrl;
+
+  const SimilarSeriesItem({
+    required this.id,
+    required this.title,
+    this.altTitles = const [],
+    required this.coverUrl,
+    required this.subtitle,
+    required this.canonicalUrl,
+  });
 }
 
 class _CacheEntry<T> {
@@ -30,9 +52,11 @@ class ApiClient {
 
   final ValueNotifier<int> sourcesRevision = ValueNotifier<int>(0);
   final ValueNotifier<int> langsRevision = ValueNotifier<int>(0);
+  final ValueNotifier<int> nsfwRevision = ValueNotifier<int>(0);
   final Map<String, _CacheEntry<List<MangaSummary>>> _listCache = {};
   final Map<String, _CacheEntry<MangaDetail>> _detailCache = {};
   final Map<String, _CacheEntry<ChapterPages>> _pagesCache = {};
+  final Map<String, _CacheEntry<List<SimilarSeriesItem>>> _similarCache = {};
 
   Future<void> init() async {
     await SourceRegistry.instance.init();
@@ -110,6 +134,9 @@ class ApiClient {
     if (!built.selectors.containsKey('latestPath')) {
       mergedSelectors.remove('latestPath');
     }
+    if (!built.selectors.containsKey('searchPath')) {
+      mergedSelectors.remove('searchPath');
+    }
     final updated = CustomSourceConfig(
       id: existingId,
       name: name.trim().isNotEmpty ? name.trim() : built.name,
@@ -161,7 +188,8 @@ class ApiClient {
         );
       }
 
-      final key = 'list:$source:$trimmed:$page:${langs.join(',')}';
+      final key =
+          'list:$source:$trimmed:$page:${langs.join(',')}:${src.activeSort}:${src.activeType}';
       final cached = _listCache[key];
       if (cached != null && cached.isValid) {
         return MangaListResult(items: cached.value, warnings: const []);
@@ -437,5 +465,367 @@ class ApiClient {
       AppLogger.instance.error('SCRAPER', 'Pages failed ($sourceId/$chapterId)', e);
       rethrow;
     }
+  }
+
+  SimilarSeriesItem? _mapMangaBakaSimilar(
+    Map<String, dynamic> item, {
+    String? relationLabel,
+    bool hideNsfw = false,
+  }) {
+    final id = (item['id'] ?? '').toString();
+    final title = (item['title'] ?? '').toString().trim();
+    if (id.isEmpty || title.isEmpty) return null;
+    final rating = (item['content_rating'] ?? '').toString().toLowerCase();
+    if (hideNsfw &&
+        (rating == 'erotica' || rating == 'pornographic' || rating == 'nsfw')) {
+      return null;
+    }
+    final cover = item['cover'] as Map<String, dynamic>?;
+    final x250 = cover?['x250'] as Map<String, dynamic>?;
+    final x150 = cover?['x150'] as Map<String, dynamic>?;
+    final rawCover = cover?['raw'] as Map<String, dynamic>?;
+    final coverUrl =
+        (x250?['x2'] ?? x150?['x2'] ?? rawCover?['url'] ?? '').toString();
+    final rawType = (item['type'] ?? '').toString().trim();
+    final typeLabel = rawType.isNotEmpty
+        ? '${rawType[0].toUpperCase()}${rawType.substring(1).toLowerCase()}'
+        : 'Series';
+    final canonical = (item['canonical_url'] ?? '').toString().trim();
+    final alts = <String>[
+      if ((item['romanized_title'] ?? '').toString().trim().isNotEmpty)
+        item['romanized_title'].toString().trim(),
+    ];
+    final rawSec = item['secondary_titles'];
+    if (rawSec is List) {
+      for (final e in rawSec.whereType<Map<String, dynamic>>()) {
+        final t = (e['title'] ?? '').toString().trim();
+        if (t.isNotEmpty) alts.add(t);
+      }
+    } else if (rawSec is Map) {
+      for (final v in rawSec.values) {
+        if (v is List) {
+          for (final e in v.whereType<Map<String, dynamic>>()) {
+            final t = (e['title'] ?? '').toString().trim();
+            if (t.isNotEmpty) alts.add(t);
+          }
+        }
+      }
+    }
+    return SimilarSeriesItem(
+      id: id,
+      title: title,
+      altTitles: alts,
+      coverUrl: coverUrl,
+      subtitle: relationLabel ?? typeLabel,
+      canonicalUrl: canonical.isNotEmpty ? canonical : 'https://mangabaka.org/manga/$id',
+    );
+  }
+
+  /// Fetches related/similar series from MangaBaka open API for [title] and [genres].
+  Future<List<SimilarSeriesItem>> fetchSimilarSeries({
+    required String title,
+    List<String> genres = const [],
+    bool hideNsfw = false,
+  }) async {
+    final cleanTitle = title.trim();
+    if (cleanTitle.isEmpty) return const [];
+    final cacheKey = '${cleanTitle.toLowerCase()}|$hideNsfw';
+    final cached = _similarCache[cacheKey];
+    if (cached != null && cached.isValid) return cached.value;
+
+    final out = <SimilarSeriesItem>[];
+    final seenIds = <String>{};
+    final normSelf = cleanTitle.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+    const mbHeaders = <String, String>{
+      'User-Agent': WebViewFetcher.sharedUserAgent,
+      'Accept': 'application/json',
+    };
+
+    try {
+      final q = Uri.encodeQueryComponent(cleanTitle);
+      final searchUri = SecurityGuard.validateExternalUrl(
+        'https://api.mangabaka.org/v1/series/search?q=$q&limit=6',
+      );
+      final res = await AppHttpClient.instance.client
+          .get(searchUri, headers: mbHeaders)
+          .timeout(const Duration(seconds: 6));
+      if (res.statusCode != 200) {
+        AppLogger.instance.warn(
+          'SIMILAR',
+          'MangaBaka search HTTP ${res.statusCode} for "$cleanTitle"',
+        );
+      }
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+        final data = (decoded['data'] as List<dynamic>? ?? [])
+            .whereType<Map<String, dynamic>>()
+            .toList();
+        Map<String, dynamic>? topMatch;
+        if (data.isNotEmpty) {
+          topMatch = data.first;
+          seenIds.add((topMatch['id'] ?? '').toString());
+        }
+
+        final topId = (topMatch?['id'] ?? '').toString();
+        if (topId.isNotEmpty) {
+          try {
+            final simUri = SecurityGuard.validateExternalUrl(
+              'https://api.mangabaka.org/v1/series/$topId/similar',
+            );
+            final simRes = await AppHttpClient.instance.client
+                .get(simUri, headers: mbHeaders)
+                .timeout(const Duration(seconds: 6));
+            if (simRes.statusCode != 200) {
+              AppLogger.instance.warn(
+                'SIMILAR',
+                'MangaBaka /similar HTTP ${simRes.statusCode} for id=$topId',
+              );
+            }
+            if (simRes.statusCode == 200) {
+              final simDec = jsonDecode(simRes.body) as Map<String, dynamic>;
+              for (final row in (simDec['data'] as List<dynamic>? ?? [])
+                  .whereType<Map<String, dynamic>>()) {
+                final series = row['series'] as Map<String, dynamic>? ?? row;
+                final sharedCount = row['shared_tags_total'];
+                final mapped = _mapMangaBakaSimilar(
+                  series,
+                  relationLabel: sharedCount != null
+                      ? '$sharedCount shared tags'
+                      : null,
+                  hideNsfw: hideNsfw,
+                );
+                if (mapped != null && seenIds.add(mapped.id)) {
+                  out.add(mapped);
+                }
+              }
+            }
+          } catch (_) {}
+        }
+
+        // 1. Fallback to direct relationships if /similar returned nothing
+        final relMap = topMatch?['relationships'];
+        if (out.isEmpty && relMap is Map<String, dynamic>) {
+          const relLabels = <String, String>{
+            'sequel': 'Sequel',
+            'prequel': 'Prequel',
+            'side_story': 'Side Story',
+            'spin_off': 'Spin-off',
+            'alternative': 'Alternative',
+            'main_story': 'Main Story',
+          };
+          final relFutures = <Future<SimilarSeriesItem?>>[];
+          for (final entry in relLabels.entries) {
+            final ids = relMap[entry.key];
+            if (ids is! List) continue;
+            for (final rawId in ids.take(2)) {
+              final sid = rawId.toString();
+              if (sid.isEmpty || !seenIds.add(sid)) continue;
+              if (relFutures.length >= 4) break;
+              relFutures.add(() async {
+                try {
+                  final u = SecurityGuard.validateExternalUrl(
+                    'https://api.mangabaka.org/v1/series/$sid',
+                  );
+                  final r = await AppHttpClient.instance.client
+                      .get(u, headers: mbHeaders)
+                      .timeout(const Duration(seconds: 5));
+                  if (r.statusCode != 200) return null;
+                  final d = jsonDecode(r.body) as Map<String, dynamic>;
+                  final payload = d['data'] as Map<String, dynamic>? ?? d;
+                  return _mapMangaBakaSimilar(
+                    payload,
+                    relationLabel: entry.value,
+                    hideNsfw: hideNsfw,
+                  );
+                } catch (_) {
+                  return null;
+                }
+              }());
+            }
+          }
+          if (relFutures.isNotEmpty) {
+            final resolved = await Future.wait(relFutures);
+            for (final item in resolved.whereType<SimilarSeriesItem>()) {
+              out.add(item);
+            }
+          }
+        }
+
+        // 2. Include other matching search results (e.g. adaptations/spin-offs)
+        for (final row in data.skip(1)) {
+          if (out.length >= 8) break;
+          final mapped = _mapMangaBakaSimilar(row, hideNsfw: hideNsfw);
+          if (mapped == null || !seenIds.add(mapped.id)) continue;
+          final normItem =
+              mapped.title.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+          if (normItem == normSelf) continue;
+          out.add(mapped);
+        }
+
+        // 3. Fill remaining slots by top genre/keyword so "Readers Also Like" has recs
+        if (out.length < 5) {
+          final matchGenres = (topMatch?['genres'] as List<dynamic>? ?? [])
+              .map((e) => e.toString().replaceAll('_', ' ').trim())
+              .where((e) => e.isNotEmpty)
+              .toList();
+          final seedGenre = genres.isNotEmpty
+              ? genres.first
+              : (matchGenres.isNotEmpty ? matchGenres.first : '');
+          if (seedGenre.isNotEmpty) {
+            final gq = Uri.encodeQueryComponent(seedGenre);
+            final gUri = SecurityGuard.validateExternalUrl(
+              'https://api.mangabaka.org/v1/series/search?q=$gq&limit=8',
+            );
+            final gRes = await AppHttpClient.instance.client
+                .get(gUri, headers: mbHeaders)
+                .timeout(const Duration(seconds: 5));
+            if (gRes.statusCode == 200) {
+              final gDec = jsonDecode(gRes.body) as Map<String, dynamic>;
+              for (final row in (gDec['data'] as List<dynamic>? ?? [])
+                  .whereType<Map<String, dynamic>>()) {
+                if (out.length >= 8) break;
+                final mapped = _mapMangaBakaSimilar(row, hideNsfw: hideNsfw);
+                if (mapped == null || !seenIds.add(mapped.id)) continue;
+                final normItem = mapped.title
+                    .toLowerCase()
+                    .replaceAll(RegExp(r'[^a-z0-9]'), '');
+                if (normItem == normSelf) continue;
+                out.add(mapped);
+              }
+            }
+          }
+        }
+      }
+    } catch (e) {
+      AppLogger.instance.warn('SIMILAR', 'MangaBaka fetch error: $e');
+    }
+
+    if (out.isNotEmpty) {
+      _similarCache[cacheKey] = _CacheEntry(out, const Duration(minutes: 30));
+    }
+    return out;
+  }
+
+  /// Fetches MangaBaka recommendations and filters to titles available in
+  /// the user's currently enabled reading sources.
+  Future<List<MangaSummary>> findSimilarInInstalledSources({
+    required String title,
+    String? preferredSourceId,
+    List<String> genres = const [],
+    List<String> langs = const ['id', 'en'],
+    bool hideNsfw = false,
+    bool deduplicateTitles = true,
+  }) async {
+    final recs = await fetchSimilarSeries(
+      title: title,
+      genres: genres,
+      hideNsfw: hideNsfw,
+    );
+    if (recs.isEmpty) {
+      AppLogger.instance.info('SIMILAR', 'No MangaBaka recs for "$title"');
+      return const [];
+    }
+
+    await SourceRegistry.instance.init();
+    final registry = SourceRegistry.instance;
+    final enabledSources = registry
+        .listInfos()
+        .where((s) =>
+            s.enabled &&
+            s.id != 'mangabaka-org' &&
+            registry.breaker.isTripped(s.id) == null)
+        .toList();
+    if (preferredSourceId != null) {
+      enabledSources.sort((a, b) {
+        if (a.id == preferredSourceId) return -1;
+        if (b.id == preferredSourceId) return 1;
+        return 0;
+      });
+    }
+    if (enabledSources.isEmpty) return const [];
+
+    String norm(String s) =>
+        s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+
+    final matched = <MangaSummary>[];
+    final deadline = DateTime.now().add(const Duration(seconds: 8));
+
+    Future<MangaSummary?> matchInSource(
+      SourceStatusInfo srcInfo,
+      SimilarSeriesItem sim,
+    ) async {
+      final src = registry.get(srcInfo.id);
+      if (src == null) return null;
+      final queries = <String>[
+        sim.title,
+        ...sim.altTitles
+            .where((a) =>
+                a.isNotEmpty &&
+                RegExp(r'[a-zA-Z]').hasMatch(a) &&
+                norm(a) != norm(sim.title))
+            .take(1),
+      ];
+      final candidateNorms = <String>{
+        norm(sim.title),
+        ...sim.altTitles.map(norm).where((n) => n.isNotEmpty),
+      };
+      for (final qStr in queries) {
+        if (DateTime.now().isAfter(deadline)) return null;
+        try {
+          final hits = await src
+              .search(qStr, 1, langs)
+              .timeout(const Duration(seconds: 4));
+          for (final item in hits) {
+            final itemNorms = <String>{
+              norm(item.title),
+              ...item.altTitles.map(norm).where((n) => n.isNotEmpty),
+            };
+            final hasMatch = candidateNorms.any((cn) => itemNorms.any((inm) =>
+                inm == cn ||
+                (cn.length >= 6 && inm.contains(cn)) ||
+                (inm.length >= 6 && cn.contains(inm))));
+            if (hasMatch) return item;
+          }
+        } catch (_) {}
+      }
+      return null;
+    }
+
+    // Search all enabled sources in parallel (each bounded to 5s so slow sites
+    // never block fast ones, and matches from all sources are included).
+    final topRecs = recs.take(6).toList();
+    final allHits = await Future.wait([
+      for (final srcInfo in enabledSources)
+        for (final sim in topRecs)
+          matchInSource(srcInfo, sim).timeout(
+            const Duration(seconds: 5),
+            onTimeout: () => null,
+          ),
+    ]);
+    final validHits = allHits.whereType<MangaSummary>().toList();
+    // Prefer same source or higher chapter count when deduplicating by title.
+    validHits.sort((a, b) {
+      if (preferredSourceId != null) {
+        final aPref = a.sourceId == preferredSourceId ? 1 : 0;
+        final bPref = b.sourceId == preferredSourceId ? 1 : 0;
+        if (bPref != aPref) return bPref.compareTo(aPref);
+      }
+      return b.chapterNumber.compareTo(a.chapterNumber);
+    });
+    final seenKeys = <String>{};
+    for (final hit in validHits) {
+      final n = norm(hit.title);
+      if (n.isEmpty || n == norm(title)) continue;
+      final dedupKey = deduplicateTitles ? n : '${hit.sourceId}:$n';
+      if (seenKeys.add(dedupKey)) {
+        matched.add(hit);
+      }
+    }
+
+    AppLogger.instance.info(
+      'SIMILAR',
+      'MangaBaka recs=${recs.length} for "$title", matched=${matched.length} across ${enabledSources.length} sources',
+    );
+    return matched;
   }
 }

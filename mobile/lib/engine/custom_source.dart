@@ -2,12 +2,15 @@ import 'dart:convert';
 import 'package:html/parser.dart' as html_parser;
 
 import '../models/manga.dart';
+import '../services/local_db.dart';
 import 'compare.dart';
 import 'http_client.dart';
 import 'manga_source.dart';
 import 'security.dart';
 import 'webview_fetcher.dart';
 
+part 'custom_source_parsers.dart';
+part 'custom_source_apis.dart';
 enum SitePreset { restApi, htmxArchive, mangaStream, madara, inertia, generic }
 
 class CustomSourceConfig {
@@ -45,8 +48,8 @@ class CustomSourceConfig {
     final parts = rawPreset.split('|');
     final presetStr = parts.first;
     final preset = switch (presetStr) {
-      'mangadex' || 'restApi' => SitePreset.restApi,
-      'komiku' || 'htmxArchive' => SitePreset.htmxArchive,
+      'restApi' => SitePreset.restApi,
+      'htmxArchive' => SitePreset.htmxArchive,
       _ => SitePreset.values.firstWhere(
           (p) => p.name == presetStr,
           orElse: () => SitePreset.generic,
@@ -81,8 +84,8 @@ class CustomSourceConfig {
   factory CustomSourceConfig.fromJson(Map<String, dynamic> json) {
     final presetStr = json['preset'] as String? ?? 'generic';
     final preset = switch (presetStr) {
-      'mangadex' || 'restApi' => SitePreset.restApi,
-      'komiku' || 'htmxArchive' => SitePreset.htmxArchive,
+      'restApi' => SitePreset.restApi,
+      'htmxArchive' => SitePreset.htmxArchive,
       _ => SitePreset.values.firstWhere(
           (p) => p.name == presetStr,
           orElse: () => SitePreset.generic,
@@ -235,7 +238,70 @@ Future<CustomSourceConfig> buildCustomConfigFromUrl({
   final parsed = SecurityGuard.validateExternalUrl(formatted);
   final baseUrl = '${parsed.scheme}://${parsed.host}';
   final cleanPath = parsed.path.replaceAll(RegExp(r'^/+|/+$'), '');
-  final fetchUrl = cleanPath.isNotEmpty ? '$baseUrl/$cleanPath/' : baseUrl;
+  final hostClean = parsed.host.replaceFirst('www.', '');
+
+  // Preserve query-string URLs such as /?s=, /?page=2, or /?view=home&sort=latest
+  var selectors = <String, String>{};
+  String? latestPathValue;
+  if (parsed.hasQuery) {
+    const searchKeys = {'s', 'q', 'search', 'keyword', 'word', 'query'};
+    final rawQuery = parsed.query;
+    if (rawQuery.contains('{query}')) {
+      selectors['searchPath'] =
+          cleanPath.isNotEmpty ? '$cleanPath?$rawQuery' : '?$rawQuery';
+    } else {
+      final parts = rawQuery.split('&').where((p) => p.isNotEmpty).toList();
+      final searchParts = <String>[];
+      final browseParts = <String>[];
+      var foundEmptySearch = false;
+      for (final part in parts) {
+        final eqIdx = part.indexOf('=');
+        final key = eqIdx >= 0 ? part.substring(0, eqIdx) : part;
+        final val = eqIdx >= 0 ? part.substring(eqIdx + 1) : '';
+        if (val.isEmpty && searchKeys.contains(key.toLowerCase())) {
+          foundEmptySearch = true;
+          searchParts.add('$key={query}');
+        } else {
+          searchParts.add(part);
+          browseParts.add(part);
+        }
+      }
+      if (foundEmptySearch) {
+        final sq = searchParts.join('&');
+        selectors['searchPath'] =
+            cleanPath.isNotEmpty ? '$cleanPath?$sq' : '?$sq';
+      }
+      if (browseParts.isNotEmpty) {
+        final bq = browseParts.join('&');
+        latestPathValue = cleanPath.isNotEmpty ? '$cleanPath?$bq' : '?$bq';
+      } else if (cleanPath.isNotEmpty) {
+        latestPathValue = cleanPath;
+      }
+    }
+  } else if (cleanPath.isNotEmpty) {
+    latestPathValue = cleanPath;
+  }
+
+  final fetchUrl = (latestPathValue != null && latestPathValue.isNotEmpty)
+      ? (latestPathValue.contains('?')
+          ? '$baseUrl/$latestPathValue'
+          : '$baseUrl/$latestPathValue/')
+      : baseUrl;
+
+  if (hostClean == 'mangabaka.org' || hostClean == 'api.mangabaka.org') {
+    return CustomSourceConfig(
+      id: hostClean.replaceAll('.', '-').toLowerCase(),
+      name: (name != null && name.trim().isNotEmpty) ? name.trim() : 'MangaBaka',
+      baseUrl: 'https://mangabaka.org',
+      langs: (langs != null && langs.isNotEmpty) ? langs : const ['en'],
+      description: 'MangaBaka open metadata API',
+      preset: SitePreset.restApi,
+      selectors: const {
+        'apiFormat': 'mangabaka',
+        'apiBase': 'https://api.mangabaka.org',
+      },
+    );
+  }
 
   String html = '';
   try {
@@ -264,10 +330,8 @@ Future<CustomSourceConfig> buildCustomConfigFromUrl({
   }
 
   var preset = detectSitePreset(html, fetchUrl);
-  final hostClean = parsed.host.replaceFirst('www.', '');
-  var selectors = <String, String>{};
-  if (cleanPath.isNotEmpty) {
-    selectors['latestPath'] = cleanPath;
+  if (latestPathValue != null && latestPathValue.isNotEmpty) {
+    selectors['latestPath'] = latestPathValue;
   }
   if (preset == SitePreset.generic && !html.contains('<a ')) {
     final v1Api = await _probeV1ListApiFromHtml(html, baseUrl);
@@ -327,6 +391,8 @@ class CustomSiteSource extends MangaSource {
       config.selectors['apiFormat'] == 'v1List' ||
       _discoveredV1ApiBase != null;
 
+  bool get _isMangaBakaApi => config.selectors['apiFormat'] == 'mangabaka';
+
   String get _v1ApiOrigin =>
       _discoveredV1ApiBase ??
       (config.selectors['apiBase'] ?? _apiOrigin).replaceAll(RegExp(r'/+$'), '');
@@ -376,6 +442,58 @@ class CustomSiteSource extends MangaSource {
   int _foregroundRequests = 0;
   final Map<String, int> _detailFetchGen = {};
   final Map<String, String> _resolvedDetailUrls = {};
+  final Map<String, String> _discoveredSortUrls = {};
+  final Map<String, String> _discoveredTypeUrls = {};
+  String? _discoveredLatestPath;
+
+  @override
+  List<String> availableSortsFor(List<MangaSummary> items) {
+    if (_isMangaBakaApi) {
+      return <String>[
+        'Default',
+        if (items.any((m) => m.chapterNumber > 0)) 'Most Chapters',
+      ];
+    }
+    if (config.preset == SitePreset.restApi || _isV1ListApi) {
+      return <String>[
+        'Default',
+        'Last Updated',
+        'Most Popular',
+        if (items.any((m) => m.chapterNumber > 0)) 'Most Chapters',
+      ];
+    }
+    return <String>[
+      'Default',
+      if (_discoveredSortUrls.containsKey('Last Updated') ||
+          items.any((m) => m.latestChapter != null && m.latestChapter!.isNotEmpty))
+        'Last Updated',
+      if (items.any((m) => m.chapterNumber > 0)) 'Most Chapters',
+      if (_discoveredSortUrls.containsKey('Most Popular')) 'Most Popular',
+      if (_discoveredSortUrls.containsKey('A-Z')) 'A-Z',
+    ];
+  }
+
+  @override
+  bool hasServerSort(String sort) {
+    if (sort == 'Default') return activeSort != 'Default';
+    if (_discoveredSortUrls.containsKey(sort)) return true;
+    if ((config.preset == SitePreset.restApi || _isV1ListApi) &&
+        !_isMangaBakaApi &&
+        (sort == 'Most Popular' || sort == 'Last Updated')) {
+      return true;
+    }
+    return false;
+  }
+
+  @override
+  bool hasServerType(String type) {
+    if (type == 'All') return activeType != 'All';
+    if (_discoveredTypeUrls.containsKey(type)) return true;
+    if (config.preset == SitePreset.restApi || _isV1ListApi) {
+      return true;
+    }
+    return false;
+  }
 
   @override
   Map<String, String> get imageHeaders => config.preset == SitePreset.restApi
@@ -423,7 +541,7 @@ class CustomSiteSource extends MangaSource {
       if (res.statusCode == 200) {
         return utf8.decode(res.bodyBytes, allowMalformed: true);
       }
-      if (res.statusCode == 404) {
+      if (res.statusCode == 404 || res.statusCode == 500) {
         skipWebView = true;
       }
       if (allowWebView &&
@@ -450,690 +568,59 @@ class CustomSiteSource extends MangaSource {
     return normalized;
   }
 
-  bool _isNavOrAd(dynamic el) {
-    var cur = el.parent;
-    while (cur != null) {
-      final tag = (cur.localName ?? '').toString().toLowerCase();
-      if (tag == 'nav' ||
-          tag == 'header' ||
-          tag == 'footer' ||
-          tag == 'aside') {
-        return true;
-      }
-      final cls = (cur.attributes['class'] ?? '').toString().toLowerCase();
-      final id = (cur.attributes['id'] ?? '').toString().toLowerCase();
-      if (cls.contains('sidebar') ||
-          id.contains('sidebar') ||
-          cls.contains('code-block') ||
-          cls.contains('advertisement') ||
-          RegExp(r'(?:^|\s)ads?(?:\s|$|-)').hasMatch(cls)) {
-        return true;
-      }
-      cur = cur.parent;
+  Future<List<MangaSummary>> _mergeExtraContentCategories(
+    List<MangaSummary> baseCards,
+    String baseUrl,
+    String baseHtml,
+    int page,
+  ) async {
+    if (!baseHtml.contains('"contentRating"') &&
+        !baseHtml.contains('"category":"normal"')) {
+      return baseCards;
     }
-    return false;
-  }
+    final hideNsfw =
+        await LocalDb.instance.getSetting('hide_nsfw', 'false') == 'true';
+    if (hideNsfw) return baseCards;
 
-  bool _isSameHostOrRelative(String href) {
-    if (href.isEmpty || href.startsWith('#')) return false;
-    if (href.startsWith('/')) return true;
-    final uri = Uri.tryParse(href);
-    final baseUri = Uri.tryParse(_base);
-    if (uri == null || baseUri == null || !uri.hasScheme) return false;
-    final h1 = uri.host.replaceFirst('www.', '').toLowerCase();
-    final h2 = baseUri.host.replaceFirst('www.', '').toLowerCase();
-    return h1 == h2;
-  }
+    final baseUri = Uri.tryParse(baseUrl);
+    if (baseUri == null) return baseCards;
 
-  String _slug(String? href) {
-    if (href == null || href.isEmpty) return '';
-    final uri = Uri.tryParse(href.trim());
-    final path = (uri != null ? uri.path : href.trim())
-        .replaceFirst(RegExp(r'^/'), '')
-        .replaceFirst(RegExp(r'^(manga|komik|series)/'), '')
-        .replaceFirst(RegExp(r'/$'), '');
-    if (uri != null && uri.queryParameters.containsKey('title_no')) {
-      return '$path?${uri.query}';
-    }
-    return path;
-  }
-
-  /// Preserve full path for chapter URLs (e.g. `manga/magic-emperor/chapter-945`)
-  /// so Madara/MangaStream/custom sites do not lose their route prefix.
-  String _chapterPath(String? href) {
-    if (href == null || href.isEmpty) return '';
-    final uri = Uri.tryParse(href.trim());
-    final path = (uri != null ? uri.path : href.trim())
-        .replaceAll(RegExp(r'^/+|/+$'), '');
-    if (uri != null && uri.queryParameters.containsKey('episode_no')) {
-      return '$path?${uri.query}';
-    }
-    return path;
-  }
-
-  List<MangaSummary> _parseCards(String body) {
-    final doc = html_parser.parse(body);
-
-    final inertiaRaw =
-        doc.querySelector('#app[data-page], [data-page]')?.attributes['data-page'];
-    if (inertiaRaw != null && inertiaRaw.isNotEmpty) {
-      final inertiaCards = _parseInertiaCards(inertiaRaw);
-      if (inertiaCards.isNotEmpty) return inertiaCards;
-    }
-
-    List<MangaSummary>? smartCards;
-    if (config.preset == SitePreset.generic && config.selectors.isEmpty) {
-      smartCards = _parseSmartGenericCards(doc);
-    }
-
-    late String cardSel, linkSel, titleSel, imgSel, chSel;
-    switch (config.preset) {
-      case SitePreset.htmxArchive:
-        cardSel = '.bge, article.ls2, .ls4';
-        linkSel = '.kan a, .bgei a, .ls2v a, .ls2j h3 a, a';
-        titleSel = '.kan h3, .ls2j h3 a, h3, h4';
-        imgSel = '.bgei img, .ls2v img, img';
-        chSel = '.new1 a, .ls2l';
-        break;
-      case SitePreset.mangaStream:
-        cardSel = '.bs, .utao .uta';
-        linkSel = '.bsx a, a';
-        titleSel = '.tt, h3, h4, a';
-        imgSel = 'img';
-        chSel = '.epxs, .lsch a, span.ep';
-        break;
-      case SitePreset.madara:
-        cardSel = '.page-item-detail, .c-tabs-item__content';
-        linkSel = '.item-thumb a, .post-title a, a';
-        titleSel = '.post-title h3, .post-title a, h3';
-        imgSel = 'img';
-        chSel = '.chapter-item .chapter a, .latest-chap .chapter a';
-        break;
-      case SitePreset.restApi:
-      case SitePreset.inertia:
-      case SitePreset.generic:
-        cardSel =
-            'article, .card, .item, .manga-item, .manga-card, .post-item, .c-tabs-item__content, .page-item-detail, .bs, li';
-        linkSel = 'a';
-        titleSel =
-            '.subj, .title, .name, .manga-title, .post-title, h2, h3, h4, h5';
-        imgSel = 'img';
-        chSel = '.chapter, .ep, .epxs, .lsch a, [class*="chap"]';
-        break;
-    }
-
-    cardSel = config.selectors['card'] ?? cardSel;
-    linkSel = config.selectors['link'] ?? linkSel;
-    titleSel = config.selectors['title'] ?? titleSel;
-    imgSel = config.selectors['image'] ?? imgSel;
-    chSel = config.selectors['chapter'] ?? chSel;
-
-    final results = <MangaSummary>[];
-    final seen = <String>{};
-    for (final card in doc.querySelectorAll(cardSel)) {
-      final href =
-          card.attributes['href'] ?? card.querySelector(linkSel)?.attributes['href'];
-      final id = _slug(href);
-      if (id.isEmpty || !seen.add(id)) continue;
-
-      final img = card.querySelector(imgSel);
-      final coverUrl = _normalizeUrl(
-        img?.attributes['data-src'] ??
-            img?.attributes['data-lazy-src'] ??
-            img?.attributes['src'],
-      );
-      if (config.preset == SitePreset.generic &&
-          config.selectors.isEmpty &&
-          coverUrl.isEmpty) {
-        continue;
-      }
-
-      const ignoredGenericTitles = {
-        'read',
-        'read now',
-        'read more',
-        'continue',
-        'view',
-        'start reading',
-        'home',
-        'original',
-        'originals',
-        'canvas',
-        'my',
-        'webtoon',
-        'webtoons',
-        'popular',
-        'genres',
-        'genre',
-        'ranking',
-        'rankings',
-        'menu',
-        'login',
-        'sign in',
-        'search',
-        'logo',
-      };
-      var title = '';
-      for (final el in card.querySelectorAll(titleSel)) {
-        final t = el.text.trim();
-        if (t.isEmpty ||
-            RegExp(r'^[\d\s.#"\x27]+$').hasMatch(t) ||
-            ignoredGenericTitles.contains(t.toLowerCase())) {
-          continue;
-        }
-        title = t;
-        break;
-      }
-      if (title.isEmpty) {
-        title = (img?.attributes['alt'] ??
-                card.attributes['title'] ??
-                card.querySelector('a[title]')?.attributes['title'] ??
-                '')
-            .trim();
-      }
-      // Strip concatenated type badge prefixes like "ManhuaMagic Emperor"
-      title = title
-          .replaceFirst(RegExp(r'^(Manga|Manhwa|Manhua)(?=[A-Z0-9])'), '')
-          .trim();
-      if (title.length <= 1 ||
-          title.length > 140 ||
-          RegExp(r'^[\d\s.#"\x27]+$').hasMatch(title) ||
-          ignoredGenericTitles.contains(title.toLowerCase())) {
-        continue;
-      }
-      final chEls = card.querySelectorAll(chSel);
-      var rawLatestCh = config.preset == SitePreset.htmxArchive
-          ? (chEls.isNotEmpty ? chEls.last.text.trim() : null)
-          : (chEls.isNotEmpty ? chEls.first.text.trim() : null);
-      if (rawLatestCh == null || rawLatestCh.isEmpty) {
-        final fallbackEl = card.querySelector(
-          'a[href*="chapter"], a[href*="/ch-"], .lsch a, .adds a, .epxs',
-        );
-        rawLatestCh = fallbackEl?.text.trim();
-      }
-      if (rawLatestCh == null || rawLatestCh.isEmpty) {
-        final chRegex = RegExp(
-          r'\b(?:Ch(?:apter)?|Ep(?:isode)?)\.?\s*\d+(?:\.\d+)?\b',
-          caseSensitive: false,
-        );
-        var m = chRegex.firstMatch(card.text);
-        if (m == null) {
-          final p = card.parent;
-          final pText = p?.text ?? '';
-          if (p != null &&
-              pText.length < 800 &&
-              p.querySelectorAll(linkSel).length <= 2) {
-            m = chRegex.firstMatch(pText);
+    final merged = <MangaSummary>[...baseCards];
+    final seenIds = baseCards.map((m) => m.id).toSet();
+    for (final entry in const [
+      ('sensitive', 'Sensitive'),
+      ('nsfw', 'NSFW'),
+    ]) {
+      final cat = entry.$1;
+      final tag = entry.$2;
+      final params = Map<String, String>.from(baseUri.queryParameters);
+      params['category'] = cat;
+      if (page > 1) params['page'] = '$page';
+      final catUrl = baseUri.replace(queryParameters: params).toString();
+      try {
+        var html = await _fetchHtml(catUrl);
+        var cards = _parseCards(html);
+        if (cards.length <= 3 && WebViewFetcher.instance.isSupported) {
+          final rendered = await WebViewFetcher.instance.fetchRenderedHtml(
+            catUrl,
+          );
+          if (rendered != null) {
+            final wvCards = _parseCards(rendered);
+            if (wvCards.length > cards.length) cards = wvCards;
           }
         }
-        if (m == null) {
-          final gp = card.parent?.parent;
-          final gpText = gp?.text ?? '';
-          if (gp != null &&
-              gpText.length < 800 &&
-              gp.querySelectorAll(linkSel).length <= 2) {
-            m = chRegex.firstMatch(gpText);
-          }
+        for (final m in cards) {
+          if (!seenIds.add(m.id)) continue;
+          final hasTag = m.genres.any(
+            (g) => g.toLowerCase() == tag.toLowerCase(),
+          );
+          merged.add(
+            hasTag ? m : m.copyWith(genres: [...m.genres, tag]),
+          );
         }
-        rawLatestCh = m?.group(0)?.trim();
-      }
-      final latestCh = rawLatestCh
-          ?.replaceFirst(
-            RegExp(r'^(?:Terbaru|Latest|Awal)\s*:\s*', caseSensitive: false),
-            '',
-          )
-          .trim();
-      var mangaType = 'Unknown';
-      var genres = const <String>[];
-      if (config.preset == SitePreset.htmxArchive) {
-        final typeText =
-            card.querySelector('.tpe1_inf b, .tpe1_inf, .ls2t')?.text ?? '';
-        final lowerType = typeText.toLowerCase();
-        if (lowerType.contains('manhwa')) {
-          mangaType = 'Manhwa';
-        } else if (lowerType.contains('manhua')) {
-          mangaType = 'Manhua';
-        } else if (lowerType.contains('manga')) {
-          mangaType = 'Manga';
-        }
-        final rawGenreText = card.querySelector('.ls2t')?.text.trim() ?? '';
-        final tpeInfText = card.querySelector('.tpe1_inf')?.text.trim() ?? '';
-        final genreSource = rawGenreText.isNotEmpty
-            ? rawGenreText
-            : tpeInfText
-                .replaceFirst(
-                  RegExp(r'^(?:Manga|Manhwa|Manhua)\s*', caseSensitive: false),
-                  '',
-                )
-                .trim();
-        genres = genreSource
-            .split(RegExp(r'[,/•]'))
-            .map((s) => s.trim())
-            .where((s) => s.isNotEmpty)
-            .toList();
-      } else {
-        genres = card
-            .querySelectorAll('.genres a, .mgen a, .genre a, .mg_genres a, .tags a')
-            .map((e) => e.text.trim())
-            .where((s) => s.isNotEmpty)
-            .toList();
-      }
-
-      results.add(
-        MangaSummary(
-          id: id,
-          sourceId: config.id,
-          sourceName: config.name,
-          title: title,
-          coverUrl: coverUrl,
-          latestChapter: (latestCh != null && latestCh.isNotEmpty) ? latestCh : null,
-          chapterNumber: parseChapterNumber(latestCh),
-          mangaType: mangaType,
-          langs: config.langs,
-          genres: genres,
-        ),
-      );
+      } catch (_) {}
     }
-    if (smartCards != null && smartCards.length > results.length) {
-      return smartCards;
-    }
-    if (results.isEmpty) {
-      final fallback = smartCards ?? _parseSmartGenericCards(doc);
-      if (fallback.isNotEmpty) return fallback;
-      return _parseChapterIndexCards(doc);
-    }
-    return results;
-  }
-
-  /// Fallback for sites that list `/chapter/...` links directly on the page
-  /// without cover-image manga cards (e.g. chapter-feed sites).
-  List<MangaSummary> _parseChapterIndexCards(dynamic doc) {
-    const ctaWords = {
-      'view all',
-      'view all chapters',
-      'all chapters',
-      'read',
-      'read more',
-      'read now',
-      'chapters',
-    };
-    final navSeries = <String, String>{};
-    for (final a in doc.querySelectorAll('a[href*="/manga/"], a[href*="/series/"]')) {
-      final href = (a.attributes['href'] ?? '').toString().trim();
-      if (!_isSameHostOrRelative(href)) continue;
-      final id = _slug(href);
-      final t = a.text.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
-      if (id.isEmpty || t.isEmpty || ctaWords.contains(t.toLowerCase())) {
-        continue;
-      }
-      navSeries.putIfAbsent(id, () => t);
-    }
-
-    final grouped = <String, MangaSummary>{};
-    for (final a in doc.querySelectorAll('a[href*="/chapter/"], a[href*="-chapter-"]')) {
-      final href = (a.attributes['href'] ?? '').toString().trim();
-      if (!_isSameHostOrRelative(href) || _isNavOrAd(a)) continue;
-      final chPath = _chapterPath(href);
-      if (chPath.isEmpty) continue;
-      final seriesKey = chPath
-          .replaceFirst(RegExp(r'^chapter/'), '')
-          .replaceFirst(RegExp(r'-chapter-\d+.*$', caseSensitive: false), '');
-      if (seriesKey.isEmpty) continue;
-      final chNum = parseChapterNumber(chPath);
-      final prev = grouped[seriesKey];
-      if (prev != null && prev.chapterNumber >= chNum) continue;
-
-      final rawText = a.text.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
-      final fromChapterText = rawText
-          .replaceFirst(
-            RegExp(r'\s*(?:chapter|ch)\.?\s*\d+.*$', caseSensitive: false),
-            '',
-          )
-          .trim();
-      final matchedTitle = (fromChapterText.isNotEmpty &&
-              !ctaWords.contains(fromChapterText.toLowerCase()))
-          ? fromChapterText
-          : navSeries[seriesKey];
-      final title = (matchedTitle != null && matchedTitle.isNotEmpty)
-          ? matchedTitle
-          : seriesKey
-              .split('-')
-              .where((w) => w.isNotEmpty)
-              .map((w) => '${w[0].toUpperCase()}${w.substring(1)}')
-              .join(' ');
-      final id = navSeries.containsKey(seriesKey) ? 'manga/$seriesKey' : chPath;
-      grouped[seriesKey] = MangaSummary(
-        id: id,
-        sourceId: config.id,
-        sourceName: config.name,
-        title: title,
-        coverUrl: '',
-        latestChapter: chNum > 0
-            ? 'Chapter ${chNum == chNum.roundToDouble() ? chNum.toInt() : chNum}'
-            : null,
-        chapterNumber: chNum,
-        mangaType: 'Manga',
-        langs: config.langs,
-      );
-    }
-    return grouped.values.toList();
-  }
-
-  /// Smart fallback for unknown websites: finds any link containing an image
-  /// whose URL looks like a manga/comic/series page, without needing custom selectors.
-  List<MangaSummary> _parseSmartGenericCards(dynamic doc) {
-    final results = <MangaSummary>[];
-    final seen = <String>{};
-    final routeHint = RegExp(
-      r'/(mangas?|komiks?|series|comics?|title|manhwas?|manhuas?|webtoons?)/',
-      caseSensitive: false,
-    );
-
-    const ignoredTitles = {
-      'read',
-      'read now',
-      'read more',
-      'continue',
-      'view',
-      'start reading',
-      'home',
-      'original',
-      'originals',
-      'canvas',
-      'my',
-      'webtoon',
-      'webtoons',
-      'popular',
-      'genres',
-      'genre',
-      'ranking',
-      'rankings',
-      'menu',
-      'login',
-      'sign in',
-      'search',
-      'logo',
-    };
-
-    for (final a in doc.querySelectorAll('a')) {
-      final href = (a.attributes['href'] ?? '').toString();
-      if (href.isEmpty ||
-          (!routeHint.hasMatch(href) && !href.contains('title_no='))) {
-        continue;
-      }
-      if (href.contains('chapter') || href.contains('/ch-')) continue;
-
-      // Skip navigation/header/footer links
-      var inNav = false;
-      var cur = a.parent;
-      while (cur != null) {
-        final tag = (cur.localName ?? '').toLowerCase();
-        if (tag == 'nav' || tag == 'header' || tag == 'footer') {
-          inNav = true;
-          break;
-        }
-        cur = cur.parent;
-      }
-      if (inNav) continue;
-
-      final img = a.querySelector('img') ??
-          a.parent?.querySelector('img') ??
-          a.parent?.parent?.querySelector('img');
-      if (img == null) continue;
-
-      final id = _slug(href);
-      if (id.isEmpty || !seen.add(id)) continue;
-
-      String title = '';
-      for (final el in a.querySelectorAll('.subj, .title, .name, h2, h3, h4, h5')) {
-        final t = el.text.toString().trim();
-        if (t.isEmpty) continue;
-        if (RegExp(r'^[\d\s.#"\x27]+$').hasMatch(t)) continue;
-        if (ignoredTitles.contains(t.toLowerCase())) continue;
-        title = t;
-        break;
-      }
-      if (title.isEmpty) {
-        title = (img.attributes['alt'] ?? a.attributes['title'] ?? '')
-            .toString()
-            .trim();
-      }
-      if (title.isEmpty) {
-        final anchorText = a.text.toString().trim();
-        if (anchorText.isNotEmpty &&
-            !ignoredTitles.contains(anchorText.toLowerCase())) {
-          title = anchorText;
-        }
-      }
-      if (title.isEmpty) {
-        final parent = a.parent?.parent ?? a.parent;
-        if (parent != null) {
-          for (final el in parent.querySelectorAll(
-            '.subj, .title, .name, .manga-title, .post-title, h2, h3, h4, h5',
-          )) {
-            final t = el.text.toString().trim();
-            if (t.isEmpty ||
-                RegExp(r'^[\d\s.#"\x27]+$').hasMatch(t) ||
-                ignoredTitles.contains(t.toLowerCase())) {
-              continue;
-            }
-            title = t;
-            break;
-          }
-        }
-      }
-      title = title
-          .replaceFirst(RegExp(r'^(Manga|Manhwa|Manhua)(?=[A-Z0-9])'), '')
-          .trim();
-      if (title.length <= 1 ||
-          title.length > 140 ||
-          RegExp(r'^[\d\s.#"\x27]+$').hasMatch(title) ||
-          ignoredTitles.contains(title.toLowerCase())) {
-        continue;
-      }
-
-      final coverUrl = _normalizeUrl(
-        (img.attributes['data-src'] ??
-                img.attributes['data-lazy-src'] ??
-                img.attributes['src'])
-            ?.toString(),
-      );
-
-      final chRegex = RegExp(
-        r'\b(?:(?:Ch(?:apter)?|Ep(?:isode)?)\.?\s*\d+(?:\.\d+)?)\b',
-        caseSensitive: false,
-      );
-      var chMatch = chRegex.firstMatch(a.text);
-      if (chMatch == null) {
-        final p = a.parent;
-        final pText = p?.text ?? '';
-        if (p != null && pText.length < 800) {
-          chMatch = chRegex.firstMatch(pText);
-        }
-      }
-      if (chMatch == null) {
-        final gp = a.parent?.parent;
-        final gpText = gp?.text ?? '';
-        if (gp != null && gpText.length < 800) {
-          chMatch = chRegex.firstMatch(gpText);
-        }
-      }
-      final chText = chMatch?.group(0)?.trim();
-      final chNum = parseChapterNumber(chText);
-
-      results.add(
-        MangaSummary(
-          id: id,
-          sourceId: config.id,
-          sourceName: config.name,
-          title: title,
-          coverUrl: coverUrl,
-          latestChapter: chText,
-          chapterNumber: chNum,
-          mangaType: 'Unknown',
-          langs: config.langs,
-        ),
-      );
-    }
-    return results;
-  }
-
-  List<MangaSummary> _parseInertiaCards(String rawDataPage) {
-    try {
-      final decoded = jsonDecode(rawDataPage) as Map<String, dynamic>;
-      final props = decoded['props'] as Map<String, dynamic>? ?? {};
-      final candidates = <dynamic>[
-        if (props['latestMangaUpdates'] is List)
-          ...(props['latestMangaUpdates'] as List),
-        if (props['popularManga'] is List) ...(props['popularManga'] as List),
-        if (props['trendingManga'] is List) ...(props['trendingManga'] as List),
-        if (props['mangas'] is Map && (props['mangas'] as Map)['data'] is List)
-          ...((props['mangas'] as Map)['data'] as List),
-        if (props['mangas'] is List) ...(props['mangas'] as List),
-      ];
-
-      final results = <MangaSummary>[];
-      final seen = <String>{};
-      for (final entry in candidates) {
-        if (entry is! Map<String, dynamic>) continue;
-        final slug = entry['slug']?.toString() ?? '';
-        final title = entry['title']?.toString().trim() ?? '';
-        if (slug.isEmpty || title.isEmpty || !seen.add(slug)) continue;
-
-        final poster = _normalizeUrl(
-          (entry['poster'] ?? entry['cover'] ?? entry['image'])?.toString(),
-        );
-        Map<String, dynamic>? lastCh =
-            entry['last_chapter'] as Map<String, dynamic>?;
-        if (lastCh == null &&
-            entry['chapters'] is List &&
-            (entry['chapters'] as List).isNotEmpty) {
-          final first = (entry['chapters'] as List).first;
-          if (first is Map<String, dynamic>) {
-            lastCh = first;
-          }
-        }
-        final chNum = (lastCh?['chapter_number'] as num?)?.toDouble() ??
-            parseChapterNumber(lastCh?['title']?.toString());
-        final chLabel = lastCh?['title']?.toString() ??
-            (chNum > 0 ? 'Chapter ${chNum == chNum.roundToDouble() ? chNum.toInt() : chNum}' : null);
-
-        final genres = (entry['genres'] as List<dynamic>? ?? [])
-            .map((g) => g is Map ? (g['name']?.toString() ?? '') : g.toString())
-            .where((s) => s.isNotEmpty)
-            .toList();
-
-        results.add(
-          MangaSummary(
-            id: slug,
-            sourceId: config.id,
-            sourceName: config.name,
-            title: title,
-            coverUrl: poster,
-            latestChapter: chLabel,
-            chapterNumber: chNum,
-            mangaType: entry['type']?.toString() ?? 'Unknown',
-            status: entry['status']?.toString(),
-            langs: config.langs,
-            genres: genres,
-          ),
-        );
-      }
-      return results;
-    } catch (_) {
-      return const [];
-    }
-  }
-
-  List<MangaSummary> _parseSingleMangaFallback(String body) {
-    final doc = html_parser.parse(body);
-    final chapterHrefPattern =
-        RegExp(r'(?:chapter|ch)[-_]?\d+', caseSensitive: false);
-    final chapterTextPattern = RegExp(
-      r'^(?:ch(?:apter)?\.?\s*\d+|ep(?:isode)?\.?\s*\d+)',
-      caseSensitive: false,
-    );
-
-    double maxCh = 0;
-    String? latestLabel;
-    int chapterLinkCount = 0;
-
-    for (final a in doc.querySelectorAll('a')) {
-      final href = (a.attributes['href'] ?? '').trim();
-      if (!_isSameHostOrRelative(href) || _isNavOrAd(a)) continue;
-      final text = a.text.trim();
-      if (!chapterHrefPattern.hasMatch(href) &&
-          !chapterTextPattern.hasMatch(text)) {
-        continue;
-      }
-      chapterLinkCount++;
-      final slugMatch =
-          RegExp(r'(?:chapter|ch)[-_](\d+(?:\.\d+)?)', caseSensitive: false)
-              .firstMatch(href);
-      final num = slugMatch != null
-          ? (double.tryParse(slugMatch.group(1)!) ?? 0.0)
-          : parseChapterNumber(text);
-      if (num >= maxCh) {
-        maxCh = num;
-        latestLabel = text.isNotEmpty
-            ? text
-            : (num > 0
-                ? 'Chapter ${num == num.roundToDouble() ? num.toInt() : num}'
-                : null);
-      }
-    }
-
-    if (chapterLinkCount == 0) return const [];
-
-    var title = (doc
-                .querySelector('meta[property="og:title"]')
-                ?.attributes['content'] ??
-            doc.querySelector('h1')?.text ??
-            doc.querySelector('title')?.text ??
-            config.name)
-        .trim();
-    title = title.split(RegExp(r'\s+[–—|]\s+')).first.trim();
-    if (title.isEmpty) title = config.name;
-
-    var coverUrl = _normalizeUrl(
-      doc.querySelector('meta[property="og:image"]')?.attributes['content'],
-    );
-    if (coverUrl.isEmpty) {
-      for (final img in doc.querySelectorAll('main img, article img, body img')) {
-        if (_isNavOrAd(img)) continue;
-        final src = _normalizeUrl(
-          (img.attributes['data-src'] ??
-                  img.attributes['data-lazy-src'] ??
-                  img.attributes['src'])
-              ?.toString(),
-        );
-        final lower = src.toLowerCase();
-        if (src.isEmpty ||
-            lower.contains('logo') ||
-            lower.contains('icon') ||
-            lower.contains('avatar') ||
-            lower.endsWith('.gif') ||
-            lower.endsWith('.svg')) {
-          continue;
-        }
-        coverUrl = src;
-        break;
-      }
-    }
-
-    return [
-      MangaSummary(
-        id: '__site__',
-        sourceId: config.id,
-        sourceName: config.name,
-        title: title,
-        coverUrl: coverUrl,
-        latestChapter: latestLabel,
-        chapterNumber: maxCh,
-        mangaType: 'Manga',
-        langs: config.langs,
-      ),
-    ];
+    return merged;
   }
 
   @override
@@ -1141,23 +628,43 @@ class CustomSiteSource extends MangaSource {
     if (_isV1ListApi) {
       return _v1ListGetLatest(page, langs);
     }
+    if (_isMangaBakaApi) {
+      return _mangaBakaGetLatest(page, langs);
+    }
     if (config.preset == SitePreset.restApi) {
       return _restApiGetLatest(page, langs);
     }
+    String? serverTypePath;
+    if (activeType != 'All') {
+      serverTypePath = _discoveredTypeUrls[activeType];
+    }
+    final serverSortPath = activeSort != 'Default' ? _discoveredSortUrls[activeSort] : null;
     final customLatest = config.selectors['latestPath'];
-    final url = (customLatest != null && customLatest.isNotEmpty)
-        ? (page <= 1 ? '$_base/$customLatest' : '$_base/$customLatest/page/$page/')
-        : switch (config.preset) {
-            SitePreset.htmxArchive => page <= 1
-                ? '$_apiOrigin/manga/'
-                : '$_apiOrigin/manga/page/$page/',
-            SitePreset.mangaStream || SitePreset.madara =>
-              page <= 1 ? '$_base/manga/' : '$_base/manga/page/$page/',
-            SitePreset.inertia =>
-              page <= 1 ? _base : '$_base/manga?page=$page',
-            SitePreset.restApi || SitePreset.generic =>
-              page <= 1 ? _base : '$_base/page/$page/',
-          };
+    final url = (serverTypePath != null && serverTypePath.isNotEmpty)
+        ? _buildCustomLatestUrl(serverTypePath, page)
+        : (serverSortPath != null && serverSortPath.isNotEmpty)
+            ? _buildCustomLatestUrl(serverSortPath, page)
+            : (customLatest != null && customLatest.isNotEmpty)
+                ? _buildCustomLatestUrl(customLatest, page)
+                : switch (config.preset) {
+                    SitePreset.htmxArchive => page <= 1
+                        ? '$_apiOrigin/manga/'
+                        : '$_apiOrigin/manga/page/$page/',
+                    SitePreset.mangaStream || SitePreset.madara =>
+                      page <= 1 ? '$_base/manga/' : '$_base/manga/page/$page/',
+                    SitePreset.inertia =>
+                      page <= 1 ? _base : '$_base/manga?page=$page',
+                    SitePreset.restApi || SitePreset.generic =>
+                      page <= 1 ? _base : '$_base/page/$page/',
+                  };
+    List<MangaSummary> tagTypeIfActive(List<MangaSummary> list) {
+      if (activeType == 'All' || serverTypePath == null) return list;
+      return list
+          .map((m) => m.mangaType == 'Unknown'
+              ? m.copyWith(mangaType: activeType)
+              : m)
+          .toList();
+    }
     try {
       final html = await _fetchHtml(url);
       if (page <= 1 &&
@@ -1172,17 +679,50 @@ class CustomSiteSource extends MangaSource {
         }
       }
       final cards = _parseCards(html);
-      if (cards.isNotEmpty) return cards;
       if (page <= 1) {
-        if (url == _base && WebViewFetcher.instance.isSupported) {
+        final doc = html_parser.parse(html);
+        if (_discoveredLatestPath == null) {
+          for (final a in doc.querySelectorAll('a[href*="/latest/"]')) {
+            final href = (a.attributes['href'] ?? '').trim();
+            if (_isSameHostOrRelative(href)) {
+              final p = _chapterPath(href);
+              if (p.isNotEmpty) {
+                _discoveredLatestPath = p;
+                break;
+              }
+            }
+          }
+        }
+        _discoverSortsFromDoc(doc);
+      }
+      if (cards.length > 3) {
+        final tagged = tagTypeIfActive(cards);
+        return (serverTypePath == null && serverSortPath == null)
+            ? await _mergeExtraContentCategories(tagged, url, html, page)
+            : tagged;
+      }
+      if (page <= 1) {
+        if ((url == _base || cards.length <= 3) &&
+            WebViewFetcher.instance.isSupported) {
           final rendered = await WebViewFetcher.instance.fetchRenderedHtml(url);
           if (rendered != null) {
             final wvCards = _parseCards(rendered);
-            if (wvCards.isNotEmpty) return wvCards;
+            if (wvCards.length > cards.length) {
+              return (serverTypePath == null && serverSortPath == null)
+                  ? await _mergeExtraContentCategories(
+                      wvCards,
+                      url,
+                      rendered,
+                      page,
+                    )
+                  : wvCards;
+            }
+            if (cards.isNotEmpty) return cards;
             final single = _parseSingleMangaFallback(rendered);
             if (single.isNotEmpty) return single;
           }
         }
+        if (cards.isNotEmpty) return cards;
         if (url != _base) {
           final baseHtml = await _fetchHtml(_base);
           final baseCards = _parseCards(baseHtml);
@@ -1196,10 +736,23 @@ class CustomSiteSource extends MangaSource {
     } catch (_) {}
 
     if (page > 1 && config.preset == SitePreset.generic) {
-      try {
-        final queryPageCards = _parseCards(await _fetchHtml('$_base/?page=$page'));
-        if (queryPageCards.isNotEmpty) return queryPageCards;
-      } catch (_) {}
+      final customLatest = config.selectors['latestPath'];
+      final path = (customLatest != null && customLatest.isNotEmpty)
+          ? customLatest
+          : _discoveredLatestPath;
+      final candidates = <String>[
+        if (path != null && path.isNotEmpty && !path.contains('?'))
+          '$_base/$path?page=$page',
+        '$_base/?page=$page',
+        '$_base/?p=$page',
+        '$_base/browse?page=$page',
+      ];
+      for (final queryUrl in candidates) {
+        try {
+          final queryPageCards = _parseCards(await _fetchHtml(queryUrl));
+          if (queryPageCards.isNotEmpty) return queryPageCards;
+        } catch (_) {}
+      }
       return const [];
     }
 
@@ -1230,13 +783,16 @@ class CustomSiteSource extends MangaSource {
     if (_isV1ListApi) {
       return _v1ListSearch(query, page, langs);
     }
+    if (_isMangaBakaApi) {
+      return _mangaBakaSearch(query, page, langs);
+    }
     if (config.preset == SitePreset.restApi) {
       return _restApiSearch(query, page, langs);
     }
     final encoded = Uri.encodeQueryComponent(query);
     final customSearch = config.selectors['searchPath'];
     final url = (customSearch != null && customSearch.isNotEmpty)
-        ? '$_base/${customSearch.replaceAll('{query}', encoded)}'
+        ? _buildCustomSearchUrl(customSearch, encoded, page)
         : config.preset == SitePreset.htmxArchive
             ? (page <= 1
                 ? '$_apiOrigin/?post_type=manga&s=$encoded'
@@ -1256,6 +812,19 @@ class CustomSiteSource extends MangaSource {
       final cards = _parseCards(await _fetchHtml(url));
       if (cards.isNotEmpty) return cards;
     } catch (_) {}
+    if (customSearch == null && config.preset == SitePreset.generic) {
+      for (final altUrl in [
+        page <= 1
+            ? '$_base/?view=home&q=$encoded'
+            : '$_base/?view=home&q=$encoded&p=$page',
+        '$_base/browse?keyword=$encoded&page=$page',
+      ]) {
+        try {
+          final altCards = _parseCards(await _fetchHtml(altUrl));
+          if (altCards.isNotEmpty) return altCards;
+        } catch (_) {}
+      }
+    }
     if (WebViewFetcher.instance.isSupported) {
       final rendered = await WebViewFetcher.instance.fetchRenderedHtml(url);
       if (rendered != null) {
@@ -1290,6 +859,9 @@ class CustomSiteSource extends MangaSource {
     if (_isV1ListApi) {
       return _v1ListGetDetails(mangaId, langs);
     }
+    if (_isMangaBakaApi) {
+      return _mangaBakaGetDetails(mangaId, langs);
+    }
     if (config.preset == SitePreset.restApi) {
       return _restApiGetDetails(mangaId, langs);
     }
@@ -1298,6 +870,7 @@ class CustomSiteSource extends MangaSource {
     final candidates = clean == '__site__'
         ? <String>[_base]
         : <String>[
+            if (_resolvedDetailUrls[clean] != null) _resolvedDetailUrls[clean]!,
             if (clean.contains('/')) ...[
               '$_base/$clean',
               '$_base/$clean/',
@@ -1322,6 +895,10 @@ class CustomSiteSource extends MangaSource {
       '$_base/comic/$clean',
       '$_base/title/$clean/',
       '$_base/title/$clean',
+      if (!clean.contains('/')) ...[
+        '$_base/$clean',
+        '$_base/$clean/',
+      ],
     ];
 
     String? body;
@@ -1442,25 +1019,53 @@ class CustomSiteSource extends MangaSource {
         break;
       }
     }
-    final desc = doc
-            .querySelector(
-              '.summary, .entry-content p, .summary__content p, .desc, #Sinopsis p',
-            )
-            ?.text
-            .trim() ??
-        'No synopsis available.';
-    final genres = doc
-        .querySelectorAll('.mgen a, .genres-content a, ul.genre li a')
+    var desc = _extractCleanSynopsis(doc);
+    var genres = doc
+        .querySelectorAll(
+          '.mgen a, .genres-content a, ul.genre li a, .genre a, .genres a, .tags a, .tag a, .theme a, .themes a, .genre-chip, .genre-list span, a[href*="/genre/"], a[href*="/genres/"], a[href*="/tag/"], a[href*="/tags/"], a[href*="/theme/"], a[href*="/themes/"], a[href*="genre="]',
+        )
         .map((e) => e.text.trim())
-        .where((s) => s.isNotEmpty)
+        .where((s) => s.isNotEmpty && s.length < 40)
+        .toSet()
         .toList();
+    final initialDataDetailRaw =
+        doc.querySelector('script#initial-data')?.text.trim() ?? '';
+    final comixDetail = initialDataDetailRaw.isNotEmpty
+        ? _parseComixInitialDataDetail(initialDataDetailRaw)
+        : null;
+    if (comixDetail != null) {
+      if (desc == 'No synopsis available.' && comixDetail.synopsis.isNotEmpty) {
+        desc = comixDetail.synopsis;
+      }
+      if (genres.isEmpty && comixDetail.genres.isNotEmpty) {
+        genres = comixDetail.genres;
+      }
+      if (coverUrl.isEmpty && comixDetail.coverUrl.isNotEmpty) {
+        coverUrl = comixDetail.coverUrl;
+      }
+    }
+    if (genres.isEmpty) {
+      genres = doc
+          .querySelectorAll('span.whitespace-nowrap, .flex-wrap span')
+          .map((e) => e.text.trim())
+          .where((s) =>
+              !s.startsWith('#') &&
+              s.length >= 2 &&
+              s.length < 36 &&
+              !RegExp(r'^(?:\d+(?:\.\d+)?|chapter|ch\.|ongoing|completed|hiatus|safe|unknown|authors?:|artists?:|manga|manhwa|manhua|en|id|jp|kr|zh)$', caseSensitive: false).hasMatch(s) &&
+              !RegExp(r'\d+\s*(?:d|h|m|w|y|day|hour|min|hari|jam)\s*ago', caseSensitive: false).hasMatch(s) &&
+              !RegExp(r'[\u{1F1E6}-\u{1F1FF}]{2}', unicode: true).hasMatch(s))
+          .toSet()
+          .take(20)
+          .toList();
+    }
 
     final chapters = <ChapterSummary>[];
     final seen = <String>{};
     final chapterSelector = config.selectors['chapterLink'] ??
         "#chapterlist li a, .wp-manga-chapter a, #Daftar_Chapter td.judulseries a, .lchx a, .chapters a, .chapter-list a, .list-chapter a, a[href*='/chapter/'], a[href*='/chapter-'], a[href*='-chapter-'], a[href*='chapter-'], a[href*='/ch-'], a[href*='/ch/'], a[href*='episode_no=']";
 
-    void extractChaptersFromDoc(dynamic targetDoc) {
+    void extractChaptersFromDoc(dynamic targetDoc, {String? langOverride}) {
       for (final a in targetDoc.querySelectorAll(chapterSelector)) {
         final href = (a.attributes['href'] ?? '').trim();
         if (!_isSameHostOrRelative(href) || _isNavOrAd(a)) continue;
@@ -1488,7 +1093,7 @@ class CustomSiteSource extends MangaSource {
         if (!seen.add(chId)) continue;
         final slugMatch = epNoMatch ??
             RegExp(
-              r'(?:chapter|ch|ep|episode)[-_/\s](\d+(?:\.\d+)?)',
+              r'(?:chapter|ch|ep|episode)[-_/\s](\d+(?:\.\d+)?)(?=$|[^a-zA-Z0-9])',
               caseSensitive: false,
             ).firstMatch(chId);
         final relPattern = RegExp(
@@ -1590,13 +1195,121 @@ class CustomSiteSource extends MangaSource {
             title: chapterTitle,
             releasedAt:
                 (releasedAt != null && releasedAt.isNotEmpty) ? releasedAt : null,
-            lang: config.langs.isNotEmpty ? config.langs.first : null,
+            lang: langOverride ?? (config.langs.isNotEmpty ? config.langs.first : null),
           ),
         );
       }
     }
 
     extractChaptersFromDoc(doc);
+
+    // SPA detail pages render chapters client-side.
+    if (chapters.isEmpty &&
+        loadedDetailUrl != null &&
+        WebViewFetcher.instance.isSupported) {
+      final rendered = await WebViewFetcher.instance.fetchRenderedHtml(
+        loadedDetailUrl,
+        waitForChapters: true,
+      );
+      if (rendered != null && rendered.isNotEmpty) {
+        extractChaptersFromDoc(html_parser.parse(rendered));
+      }
+    }
+
+    // Multi-language source links (/source/<id> per translation with flag emojis)
+    // hold the full chapter lists for each language.
+    final sourceAnchors = doc.querySelectorAll('a[href*="/source/"]');
+    if (sourceAnchors.isNotEmpty) {
+      const flagToLang = <String, String>{
+        '🇬🇧': 'en',
+        '🇺🇸': 'en',
+        '🇮🇩': 'id',
+        '🇫🇷': 'fr',
+        '🇪🇸': 'es',
+        '🇲🇽': 'es',
+        '🇯🇵': 'ja',
+        '🇰🇷': 'ko',
+        '🇨🇳': 'zh',
+        '🇹🇼': 'zh',
+        '🇧🇷': 'pt',
+        '🇵🇹': 'pt',
+        '🇷🇺': 'ru',
+        '🇩🇪': 'de',
+        '🇮🇹': 'it',
+        '🇵🇱': 'pl',
+        '🇹🇭': 'th',
+        '🇻🇳': 'vi',
+        '🇸🇦': 'ar',
+        '🇹🇷': 'tr',
+        '🇵🇭': 'tl',
+      };
+      final sourceEntries = <({String url, String? lang, int count})>[];
+      final seenSrcUrls = <String>{};
+      for (final a in sourceAnchors) {
+        final href = (a.attributes['href'] ?? '').trim();
+        final fullUrl = _normalizeUrl(href);
+        if (fullUrl.isEmpty ||
+            !_isSameHostOrRelative(href) ||
+            !seenSrcUrls.add(fullUrl)) {
+          continue;
+        }
+        final ctxText =
+            '${a.parent?.text ?? ''} ${a.parent?.parent?.text ?? ''} ${a.parent?.parent?.parent?.text ?? ''}';
+        String? detectedLang;
+        for (final entry in flagToLang.entries) {
+          if (ctxText.contains(entry.key)) {
+            detectedLang = entry.value;
+            break;
+          }
+        }
+        final countMatch = RegExp(
+          r'(\d+)\s*chapters?',
+          caseSensitive: false,
+        ).firstMatch(ctxText);
+        final chapCount = int.tryParse(countMatch?.group(1) ?? '') ?? 0;
+        sourceEntries.add((url: fullUrl, lang: detectedLang, count: chapCount));
+      }
+      if (sourceEntries.isNotEmpty) {
+        final wantedLangs = langs.map((e) => e.toLowerCase()).toSet();
+        final matched = wantedLangs.isEmpty
+            ? sourceEntries
+            : sourceEntries
+                .where(
+                  (e) =>
+                      e.lang != null && wantedLangs.contains(e.lang!.toLowerCase()),
+                )
+                .toList();
+        final pool = matched.isNotEmpty ? matched : sourceEntries;
+        // Pick the single source with the most chapters per language so we don't
+        // mix duplicate chapters from multiple scanlation groups together.
+        final bestPerLang = <String, ({String url, String? lang, int count})>{};
+        for (final entry in pool) {
+          final key = (entry.lang ?? 'unknown').toLowerCase();
+          final prev = bestPerLang[key];
+          if (prev == null || entry.count > prev.count) {
+            bestPerLang[key] = entry;
+          }
+        }
+        final targets = bestPerLang.values.take(4);
+        final fetchedDocs = <({dynamic doc, String? lang})>[];
+        for (final target in targets) {
+          try {
+            final srcHtml = await _fetchHtml(target.url);
+            fetchedDocs.add((doc: html_parser.parse(srcHtml), lang: target.lang));
+          } catch (_) {}
+        }
+        if (fetchedDocs.isNotEmpty) {
+          chapters.clear();
+          seen.clear();
+          for (final item in fetchedDocs) {
+            extractChaptersFromDoc(
+              item.doc,
+              langOverride: item.lang?.toUpperCase(),
+            );
+          }
+        }
+      }
+    }
 
     void sortChapters() {
       chapters.sort((a, b) {
@@ -1608,13 +1321,23 @@ class CustomSiteSource extends MangaSource {
 
     sortChapters();
 
+    final detailTypeText = doc
+            .querySelector(
+              '.tsinfo, .imptdt, .post-content_item, .info, .type, table',
+            )
+            ?.text ??
+        '';
+    final detailMangaType = _inferMangaType(
+      detailTypeText.isNotEmpty ? detailTypeText : (doc.body?.text ?? ''),
+    );
+
     MangaDetail buildDetail() => MangaDetail(
           id: clean,
           sourceId: config.id,
           sourceName: config.name,
           title: title.isNotEmpty ? title : clean,
           coverUrl: coverUrl,
-          mangaType: 'Unknown',
+          mangaType: detailMangaType,
           description: desc,
           genres: genres,
           chapters: List<ChapterSummary>.from(chapters),
@@ -1773,6 +1496,7 @@ class CustomSiteSource extends MangaSource {
     final clean = mangaId.replaceAll(RegExp(r'^/+|/+$'), '');
     final cached = _resolvedDetailUrls[clean];
     if (cached != null) return cached;
+    if (_isMangaBakaApi) return '$_base/manga/$clean';
     if (clean.contains('title_no=')) return '$_base/$clean';
     final dp = config.selectors['detailPath'];
     if (dp != null && dp.isNotEmpty && !clean.startsWith('$dp/')) {
@@ -1791,6 +1515,11 @@ class CustomSiteSource extends MangaSource {
   Future<ChapterPages> _getChapterPagesImpl(String chapterId, {String? mangaId}) async {
     if (_isV1ListApi) {
       return _v1ListGetChapterPages(chapterId, mangaId: mangaId);
+    }
+    if (_isMangaBakaApi) {
+      throw Exception(
+        'MangaBaka is a metadata database without hosted chapter pages. Use Open in WebView or another source to read.',
+      );
     }
     if (config.preset == SitePreset.restApi) {
       return _restApiGetChapterPages(chapterId, mangaId: mangaId);
@@ -1891,712 +1620,4 @@ class CustomSiteSource extends MangaSource {
     );
   }
 
-  List<String> _extractPageImgs(List<dynamic> imgs) {
-    return imgs
-        .where((img) {
-          if (_isNavOrAd(img)) return false;
-          final parent = img.parent;
-          if (parent != null &&
-              (parent.localName ?? '').toString().toLowerCase() == 'a') {
-            final href = (parent.attributes['href'] ?? '').toString().trim();
-            if (href.startsWith('http') && !_isSameHostOrRelative(href)) {
-              return false;
-            }
-          }
-          return true;
-        })
-        .map((img) => _normalizeUrl(
-              (img.attributes['data-url'] ??
-                      img.attributes['data-src'] ??
-                      img.attributes['data-lazy-src'] ??
-                      img.attributes['src'])
-                  ?.toString(),
-            ))
-        .where((u) =>
-            u.isNotEmpty &&
-            !u.contains('loading') &&
-            !u.contains('logo') &&
-            !u.contains('avatar') &&
-            !u.contains('histats') &&
-            !u.contains('Coming%20Soon') &&
-            !u.contains('img%20link') &&
-            !u.endsWith('.svg') &&
-            !u.endsWith('.gif'))
-        .toList();
-  }
-
-  MangaDetail? _parseInertiaDetail(String rawDataPage, String fallbackId) {
-    try {
-      final decoded = jsonDecode(rawDataPage) as Map<String, dynamic>;
-      final props = decoded['props'] as Map<String, dynamic>? ?? {};
-      final manga = props['manga'] as Map<String, dynamic>?;
-      if (manga == null) return null;
-
-      final slug = manga['slug']?.toString() ?? fallbackId;
-      final genres = (manga['genres'] as List<dynamic>? ?? [])
-          .map((g) => g is Map ? (g['name']?.toString() ?? '') : g.toString())
-          .where((s) => s.isNotEmpty)
-          .toList();
-
-      final chapters = <ChapterSummary>[];
-      for (final ch in (manga['chapters'] as List<dynamic>? ?? [])) {
-        if (ch is! Map<String, dynamic>) continue;
-        final chNum = ch['chapter_number'];
-        final numStr = chNum != null
-            ? (chNum is num && chNum == chNum.roundToDouble()
-                ? chNum.toInt().toString()
-                : chNum.toString())
-            : (ch['slug']?.toString() ?? '0');
-        final rawDate =
-            (ch['published_at'] ?? ch['created_at'] ?? ch['updated_at'])
-                ?.toString()
-                .trim();
-        final releasedAt = (rawDate != null && rawDate.length >= 10)
-            ? rawDate.substring(0, 10)
-            : (rawDate != null && rawDate.isNotEmpty ? rawDate : null);
-        chapters.add(
-          ChapterSummary(
-            id: 'manga/$slug/chapter/$numStr',
-            number: numStr,
-            title: ch['title']?.toString() ?? 'Chapter $numStr',
-            releasedAt: releasedAt,
-            lang: config.langs.isNotEmpty ? config.langs.first : null,
-          ),
-        );
-      }
-
-      return MangaDetail(
-        id: slug,
-        sourceId: config.id,
-        sourceName: config.name,
-        title: manga['title']?.toString() ?? slug,
-        coverUrl: _normalizeUrl(
-          (manga['poster'] ?? manga['cover'])?.toString(),
-        ),
-        mangaType: manga['type']?.toString() ?? 'Unknown',
-        status: manga['status']?.toString(),
-        author: manga['author']?.toString(),
-        description: manga['synopsis']?.toString() ?? 'No synopsis available.',
-        genres: genres,
-        chapters: chapters,
-      );
-    } catch (_) {
-      return null;
-    }
-  }
-
-  ChapterPages? _parseInertiaChapterPages(
-    String rawDataPage,
-    String chapterId,
-    String mangaId,
-  ) {
-    try {
-      final decoded = jsonDecode(rawDataPage) as Map<String, dynamic>;
-      final props = decoded['props'] as Map<String, dynamic>? ?? {};
-      final chapter = props['chapter'] as Map<String, dynamic>?;
-      if (chapter == null) return null;
-
-      final imgs = List<Map<String, dynamic>>.from(
-        (chapter['images'] as List<dynamic>? ?? [])
-            .whereType<Map<String, dynamic>>(),
-      )..sort((a, b) => ((a['order'] as num?) ?? 0).compareTo((b['order'] as num?) ?? 0));
-
-      final pages = imgs
-          .map((img) => _normalizeUrl(
-                (img['image_path'] ?? img['url'])?.toString(),
-              ))
-          .where((u) => u.isNotEmpty)
-          .toList();
-
-      return ChapterPages(
-        chapterId: chapterId,
-        mangaId: mangaId,
-        sourceId: config.id,
-        title: chapter['title']?.toString() ?? 'Chapter',
-        pages: pages,
-      );
-    } catch (_) {
-      return null;
-    }
-  }
-
-  static const int _mdPageSize = 24;
-
-  String _mdPickLocalized(Map<String, dynamic>? map, [String fallback = '']) {
-    if (map == null || map.isEmpty) return fallback;
-    return (map['en'] ??
-                map['id'] ??
-                map['ja-ro'] ??
-                map['ja'] ??
-                map.values.first)
-            ?.toString() ??
-        fallback;
-  }
-
-  String _mdMapType(String? origLang) {
-    switch (origLang) {
-      case 'ko':
-        return 'Manhwa';
-      case 'zh':
-      case 'zh-hk':
-        return 'Manhua';
-      case 'ja':
-        return 'Manga';
-      default:
-        return 'Unknown';
-    }
-  }
-
-  String _mdExtractCover(Map<String, dynamic> manga, String size) {
-    final id = manga['id'] as String? ?? '';
-    final rels = manga['relationships'] as List<dynamic>? ?? [];
-    for (final rel in rels) {
-      final r = rel as Map<String, dynamic>;
-      if (r['type'] == 'cover_art') {
-        final attrs = r['attributes'] as Map<String, dynamic>?;
-        final fileName = attrs?['fileName'] as String?;
-        if (fileName != null && fileName.isNotEmpty) {
-          return '$_mdCoverBase/$id/$fileName.$size.jpg';
-        }
-      }
-    }
-    return '';
-  }
-
-  String _mdBuildQuery(Map<String, dynamic> params) {
-    final parts = <String>[];
-    params.forEach((k, v) {
-      if (v is List) {
-        for (final item in v) {
-          parts.add(
-            '${Uri.encodeQueryComponent(k)}=${Uri.encodeQueryComponent(item.toString())}',
-          );
-        }
-      } else {
-        parts.add(
-          '${Uri.encodeQueryComponent(k)}=${Uri.encodeQueryComponent(v.toString())}',
-        );
-      }
-    });
-    return parts.join('&');
-  }
-
-  Future<Map<String, String>> _mdFetchLatestChapterNumbers(
-    List<dynamic> rawList,
-  ) async {
-    final ids = <String>{};
-    for (final entry in rawList) {
-      if (entry is! Map<String, dynamic>) continue;
-      final attrs = entry['attributes'] as Map<String, dynamic>?;
-      final chId = attrs?['latestUploadedChapter'] as String?;
-      if (chId != null && chId.isNotEmpty) ids.add(chId);
-    }
-    if (ids.isEmpty) return const {};
-    try {
-      final qs = _mdBuildQuery({'limit': 100, 'ids[]': ids.take(100).toList()});
-      final uri = SecurityGuard.validateExternalUrl('$_mdApiBase/chapter?$qs');
-      final res = await AppHttpClient.instance.client
-          .get(uri, headers: imageHeaders)
-          .timeout(const Duration(seconds: 10));
-      if (res.statusCode != 200) return const {};
-      final data = jsonDecode(res.body) as Map<String, dynamic>;
-      final out = <String, String>{};
-      for (final ch in (data['data'] as List<dynamic>? ?? [])) {
-        if (ch is! Map<String, dynamic>) continue;
-        final id = ch['id'] as String? ?? '';
-        final numStr = (ch['attributes'] as Map<String, dynamic>?)?['chapter']
-            as String?;
-        if (id.isNotEmpty && numStr != null && numStr.isNotEmpty) {
-          out[id] = numStr;
-        }
-      }
-      return out;
-    } catch (_) {
-      return const {};
-    }
-  }
-
-  MangaSummary _mdToSummary(
-    Map<String, dynamic> manga, [
-    Map<String, String> chapterMap = const {},
-  ]) {
-    final attrs = manga['attributes'] as Map<String, dynamic>? ?? {};
-    final latestChId = attrs['latestUploadedChapter'] as String?;
-    final resolvedCh = (latestChId != null && chapterMap.containsKey(latestChId))
-        ? chapterMap[latestChId]
-        : null;
-    final rawLastCh = attrs['lastChapter'] as String?;
-    final chNumStr = (resolvedCh != null && resolvedCh.isNotEmpty)
-        ? resolvedCh
-        : ((rawLastCh != null && rawLastCh.isNotEmpty) ? rawLastCh : null);
-    final altTitles = <String>[];
-    for (final entry in (attrs['altTitles'] as List<dynamic>? ?? [])) {
-      if (entry is Map) {
-        for (final v in entry.values) {
-          final s = v?.toString().trim() ?? '';
-          if (s.isNotEmpty) altTitles.add(s);
-        }
-      }
-    }
-    final genres = (attrs['tags'] as List<dynamic>? ?? [])
-        .map((t) => _mdPickLocalized(
-              ((t as Map<String, dynamic>)['attributes']
-                      as Map<String, dynamic>?)?['name']
-                  as Map<String, dynamic>?,
-            ))
-        .where((g) => g.isNotEmpty)
-        .toList();
-    return MangaSummary(
-      id: manga['id'] as String? ?? '',
-      sourceId: config.id,
-      sourceName: config.name,
-      title: _mdPickLocalized(attrs['title'] as Map<String, dynamic>?, 'Untitled'),
-      coverUrl: _mdExtractCover(manga, '256'),
-      latestChapter: chNumStr != null ? 'Ch. $chNumStr' : null,
-      chapterNumber: parseChapterNumber(chNumStr),
-      mangaType: _mdMapType(attrs['originalLanguage'] as String?),
-      status: attrs['status'] as String?,
-      langs: config.langs,
-      genres: genres,
-      altTitles: altTitles,
-    );
-  }
-
-  Future<List<MangaSummary>> _restApiGetLatest(
-    int page,
-    List<String> langs,
-  ) async {
-    final offset = (page - 1).clamp(0, 1000) * _mdPageSize;
-    final qs = _mdBuildQuery({
-      'limit': _mdPageSize,
-      'offset': offset,
-      'order[latestUploadedChapter]': 'desc',
-      'includes[]': ['cover_art'],
-      'contentRating[]': ['safe', 'suggestive'],
-      if (langs.isNotEmpty) 'availableTranslatedLanguage[]': langs,
-    });
-    final uri = SecurityGuard.validateExternalUrl('$_mdApiBase/manga?$qs');
-    final res = await AppHttpClient.instance.client
-        .get(uri, headers: imageHeaders)
-        .timeout(_timeout);
-    if (res.statusCode != 200) {
-      throw Exception('${config.name} API HTTP ${res.statusCode}');
-    }
-    final rawList =
-        (jsonDecode(res.body) as Map<String, dynamic>)['data'] as List<dynamic>? ??
-            [];
-    final chapterMap = await _mdFetchLatestChapterNumbers(rawList);
-    return rawList
-        .map((e) => _mdToSummary(e as Map<String, dynamic>, chapterMap))
-        .toList();
-  }
-
-  Future<List<MangaSummary>> _restApiSearch(
-    String query,
-    int page,
-    List<String> langs,
-  ) async {
-    final offset = (page - 1).clamp(0, 1000) * _mdPageSize;
-    final qs = _mdBuildQuery({
-      'title': query,
-      'limit': _mdPageSize,
-      'offset': offset,
-      'order[relevance]': 'desc',
-      'includes[]': ['cover_art'],
-      'contentRating[]': ['safe', 'suggestive'],
-      if (langs.isNotEmpty) 'availableTranslatedLanguage[]': langs,
-    });
-    final uri = SecurityGuard.validateExternalUrl('$_mdApiBase/manga?$qs');
-    final res = await AppHttpClient.instance.client
-        .get(uri, headers: imageHeaders)
-        .timeout(_timeout);
-    if (res.statusCode != 200) {
-      throw Exception('${config.name} API HTTP ${res.statusCode}');
-    }
-    final rawList =
-        (jsonDecode(res.body) as Map<String, dynamic>)['data'] as List<dynamic>? ??
-            [];
-    final chapterMap = await _mdFetchLatestChapterNumbers(rawList);
-    return rawList
-        .map((e) => _mdToSummary(e as Map<String, dynamic>, chapterMap))
-        .toList();
-  }
-
-  Future<MangaDetail> _restApiGetDetails(
-    String mangaId,
-    List<String> langs,
-  ) async {
-    final activeLangs = langs.isEmpty ? ['en', 'id'] : langs;
-    final mangaQs = _mdBuildQuery({
-      'includes[]': ['cover_art', 'author', 'artist'],
-    });
-    final feedQs = _mdBuildQuery({
-      'limit': 100,
-      'order[chapter]': 'desc',
-      'contentRating[]': ['safe', 'suggestive'],
-      'translatedLanguage[]': activeLangs,
-    });
-    final mangaUri =
-        SecurityGuard.validateExternalUrl('$_mdApiBase/manga/$mangaId?$mangaQs');
-    final feedUri = SecurityGuard.validateExternalUrl(
-        '$_mdApiBase/manga/$mangaId/feed?$feedQs');
-    final results = await Future.wait([
-      AppHttpClient.instance.client
-          .get(mangaUri, headers: imageHeaders)
-          .timeout(_timeout),
-      AppHttpClient.instance.client
-          .get(feedUri, headers: imageHeaders)
-          .timeout(_timeout),
-    ]);
-    if (results[0].statusCode != 200) {
-      throw Exception('${config.name} API manga HTTP ${results[0].statusCode}');
-    }
-    if (results[1].statusCode != 200) {
-      throw Exception('${config.name} API feed HTTP ${results[1].statusCode}');
-    }
-    final manga = (jsonDecode(results[0].body) as Map<String, dynamic>)['data']
-        as Map<String, dynamic>;
-    final feed = (jsonDecode(results[1].body) as Map<String, dynamic>)['data']
-            as List<dynamic>? ??
-        [];
-    final attrs = manga['attributes'] as Map<String, dynamic>? ?? {};
-    String? author;
-    for (final rel in (manga['relationships'] as List<dynamic>? ?? [])) {
-      final r = rel as Map<String, dynamic>;
-      if (r['type'] == 'author') {
-        author = (r['attributes'] as Map<String, dynamic>?)?['name'] as String?;
-        break;
-      }
-    }
-    final genres = (attrs['tags'] as List<dynamic>? ?? [])
-        .map((t) => _mdPickLocalized(
-              ((t as Map<String, dynamic>)['attributes']
-                      as Map<String, dynamic>?)?['name']
-                  as Map<String, dynamic>?,
-            ))
-        .where((g) => g.isNotEmpty)
-        .toList();
-    final seen = <String>{};
-    final chapters = <ChapterSummary>[];
-    for (final item in feed) {
-      final ch = item as Map<String, dynamic>;
-      final cAttrs = ch['attributes'] as Map<String, dynamic>? ?? {};
-      if ((cAttrs['pages'] as int? ?? 0) == 0) continue;
-      final num = (cAttrs['chapter'] as String?) ?? '0';
-      final lang = (cAttrs['translatedLanguage'] as String?) ?? 'en';
-      if (!seen.add('$num-$lang')) continue;
-      final pub = cAttrs['publishAt'] as String?;
-      chapters.add(
-        ChapterSummary(
-          id: ch['id'] as String? ?? '',
-          number: num,
-          title: cAttrs['title'] as String?,
-          releasedAt: pub != null && pub.length >= 10 ? pub.substring(0, 10) : null,
-          lang: lang,
-        ),
-      );
-    }
-    return MangaDetail(
-      id: manga['id'] as String? ?? mangaId,
-      sourceId: config.id,
-      sourceName: config.name,
-      title: _mdPickLocalized(attrs['title'] as Map<String, dynamic>?, 'Untitled'),
-      coverUrl: _mdExtractCover(manga, '512'),
-      mangaType: _mdMapType(attrs['originalLanguage'] as String?),
-      status: attrs['status'] as String?,
-      author: author,
-      description: _mdPickLocalized(
-        attrs['description'] as Map<String, dynamic>?,
-        'No synopsis available.',
-      ),
-      genres: genres,
-      chapters: chapters,
-    );
-  }
-
-  Future<ChapterPages> _restApiGetChapterPages(
-    String chapterId, {
-    String? mangaId,
-  }) async {
-    final atHomeUri = SecurityGuard.validateExternalUrl(
-        '$_mdApiBase/at-home/server/$chapterId');
-    final chUri =
-        SecurityGuard.validateExternalUrl('$_mdApiBase/chapter/$chapterId');
-    final results = await Future.wait([
-      AppHttpClient.instance.client
-          .get(atHomeUri, headers: imageHeaders)
-          .timeout(_timeout),
-      AppHttpClient.instance.client
-          .get(chUri, headers: imageHeaders)
-          .timeout(_timeout),
-    ]);
-    if (results[0].statusCode != 200) {
-      throw Exception('${config.name} API at-home HTTP ${results[0].statusCode}');
-    }
-    final atHome = jsonDecode(results[0].body) as Map<String, dynamic>;
-    final baseUrl = atHome['baseUrl'] as String;
-    final chData = atHome['chapter'] as Map<String, dynamic>;
-    final hash = chData['hash'] as String;
-    final files = (chData['data'] as List<dynamic>? ?? []).map((e) => e.toString());
-    final pages = files.map((f) => '$baseUrl/data/$hash/$f').toList();
-    String title = 'Chapter';
-    String resolvedMangaId = mangaId ?? '';
-    if (results[1].statusCode == 200) {
-      final meta = (jsonDecode(results[1].body) as Map<String, dynamic>)['data']
-          as Map<String, dynamic>;
-      final attrs = meta['attributes'] as Map<String, dynamic>? ?? {};
-      final num = attrs['chapter'] as String? ?? '';
-      final chTitle = attrs['title'] as String? ?? '';
-      if (num.isNotEmpty && chTitle.isNotEmpty) {
-        title = 'Chapter $num - $chTitle';
-      } else if (num.isNotEmpty) {
-        title = 'Chapter $num';
-      } else if (chTitle.isNotEmpty) {
-        title = chTitle;
-      }
-      if (resolvedMangaId.isEmpty) {
-        for (final rel in (meta['relationships'] as List<dynamic>? ?? [])) {
-          final r = rel as Map<String, dynamic>;
-          if (r['type'] == 'manga') {
-            resolvedMangaId = r['id'] as String? ?? '';
-            break;
-          }
-        }
-      }
-    }
-    return ChapterPages(
-      chapterId: chapterId,
-      mangaId: resolvedMangaId,
-      sourceId: config.id,
-      title: title,
-      pages: pages,
-    );
-  }
-
-  Map<String, String> get _v1Headers => {
-        'Origin': _base,
-        'Referer': '$_base/',
-        'User-Agent': _ua,
-      };
-
-  List<String> _v1TaxonomyNames(Map<String, dynamic>? taxonomy, String key) {
-    final list = taxonomy?[key] as List<dynamic>? ?? [];
-    return list
-        .whereType<Map>()
-        .map((e) => e['name']?.toString().trim() ?? '')
-        .where((s) => s.isNotEmpty)
-        .toList();
-  }
-
-  MangaSummary _v1ToSummary(Map<String, dynamic> item) {
-    final taxonomy = item['taxonomy'] as Map<String, dynamic>?;
-    final formats = _v1TaxonomyNames(taxonomy, 'Format');
-    final genres = _v1TaxonomyNames(taxonomy, 'Genre');
-    final chNum = (item['latest_chapter_number'] as num?)?.toDouble() ?? 0.0;
-    final chLabel = chNum > 0
-        ? 'Chapter ${chNum == chNum.roundToDouble() ? chNum.toInt() : chNum}'
-        : null;
-    final rawCover = (item['cover_portrait_url']?.toString().isNotEmpty == true)
-        ? item['cover_portrait_url']?.toString()
-        : item['cover_image_url']?.toString();
-    final altRaw = item['alternative_title']?.toString() ?? '';
-    final altTitles = altRaw
-        .split(RegExp(r'[|,]'))
-        .map((s) => s.trim())
-        .where((s) => s.isNotEmpty)
-        .take(12)
-        .toList();
-    return MangaSummary(
-      id: item['manga_id']?.toString() ?? '',
-      sourceId: config.id,
-      sourceName: config.name,
-      title: item['title']?.toString().trim() ?? 'Untitled',
-      coverUrl: _normalizeUrl(rawCover),
-      latestChapter: chLabel,
-      chapterNumber: chNum,
-      mangaType: formats.isNotEmpty ? formats.first : 'Unknown',
-      langs: config.langs,
-      genres: genres,
-      altTitles: altTitles,
-    );
-  }
-
-  Future<List<MangaSummary>> _v1ListFetchPage(
-    int apiPage, {
-    String? query,
-  }) async {
-    final qPart = (query != null && query.isNotEmpty)
-        ? '&q=${Uri.encodeQueryComponent(query)}'
-        : '&sort=latest';
-    final uri = SecurityGuard.validateExternalUrl(
-      '$_v1ApiOrigin/manga/list?page=$apiPage&page_size=24$qPart',
-    );
-    final res = await AppHttpClient.instance.client
-        .get(uri, headers: _v1Headers)
-        .timeout(_timeout);
-    if (res.statusCode != 200) {
-      throw Exception('${config.name} API HTTP ${res.statusCode}');
-    }
-    final decoded = jsonDecode(res.body) as Map<String, dynamic>;
-    final list = decoded['data'] as List<dynamic>? ?? [];
-    return list
-        .whereType<Map<String, dynamic>>()
-        .map(_v1ToSummary)
-        .where((m) => m.id.isNotEmpty)
-        .toList();
-  }
-
-  Future<List<MangaSummary>> _v1ListGetLatest(
-    int page,
-    List<String> langs,
-  ) async {
-    final p1 = (page - 1) * 2 + 1;
-    final results = await Future.wait([
-      _v1ListFetchPage(p1),
-      _v1ListFetchPage(p1 + 1).catchError((_) => const <MangaSummary>[]),
-    ]);
-    final seen = <String>{};
-    return [
-      for (final list in results)
-        for (final m in list)
-          if (seen.add(m.id)) m,
-    ];
-  }
-
-  Future<List<MangaSummary>> _v1ListSearch(
-    String query,
-    int page,
-    List<String> langs,
-  ) async {
-    final p1 = (page - 1) * 2 + 1;
-    final results = await Future.wait([
-      _v1ListFetchPage(p1, query: query),
-      _v1ListFetchPage(p1 + 1, query: query)
-          .catchError((_) => const <MangaSummary>[]),
-    ]);
-    final seen = <String>{};
-    return [
-      for (final list in results)
-        for (final m in list)
-          if (seen.add(m.id)) m,
-    ];
-  }
-
-  Future<MangaDetail> _v1ListGetDetails(
-    String mangaId,
-    List<String> langs,
-  ) async {
-    final detailUri = SecurityGuard.validateExternalUrl(
-      '$_v1ApiOrigin/manga/detail/$mangaId',
-    );
-    final chUri = SecurityGuard.validateExternalUrl(
-      '$_v1ApiOrigin/chapter/$mangaId/list?page=1&page_size=300',
-    );
-    final results = await Future.wait([
-      AppHttpClient.instance.client
-          .get(detailUri, headers: _v1Headers)
-          .timeout(_timeout),
-      AppHttpClient.instance.client
-          .get(chUri, headers: _v1Headers)
-          .timeout(_timeout),
-    ]);
-    if (results[0].statusCode != 200) {
-      throw Exception('${config.name} API detail HTTP ${results[0].statusCode}');
-    }
-    final detailData =
-        (jsonDecode(results[0].body) as Map<String, dynamic>)['data']
-            as Map<String, dynamic>? ??
-            {};
-    final chList = results[1].statusCode == 200
-        ? ((jsonDecode(results[1].body) as Map<String, dynamic>)['data']
-                as List<dynamic>? ??
-            [])
-        : const [];
-
-    final taxonomy = detailData['taxonomy'] as Map<String, dynamic>?;
-    final formats = _v1TaxonomyNames(taxonomy, 'Format');
-    final genres = _v1TaxonomyNames(taxonomy, 'Genre');
-    final authors = _v1TaxonomyNames(taxonomy, 'Author');
-    final rawCover =
-        (detailData['cover_portrait_url']?.toString().isNotEmpty == true)
-            ? detailData['cover_portrait_url']?.toString()
-            : detailData['cover_image_url']?.toString();
-
-    final chapters = <ChapterSummary>[];
-    for (final item in chList.whereType<Map<String, dynamic>>()) {
-      final chId = item['chapter_id']?.toString() ?? '';
-      if (chId.isEmpty) continue;
-      final chNum = (item['chapter_number'] as num?)?.toDouble() ?? 0.0;
-      final numStr = chNum == chNum.roundToDouble()
-          ? chNum.toInt().toString()
-          : chNum.toString();
-      final chTitle = item['chapter_title']?.toString().trim();
-      final rel = item['release_date']?.toString() ?? '';
-      chapters.add(
-        ChapterSummary(
-          id: chId,
-          number: numStr,
-          title: (chTitle != null && chTitle.isNotEmpty)
-              ? chTitle
-              : 'Chapter $numStr',
-          releasedAt: rel.length >= 10 ? rel.substring(0, 10) : null,
-          lang: config.langs.isNotEmpty ? config.langs.first : null,
-        ),
-      );
-    }
-
-    return MangaDetail(
-      id: detailData['manga_id']?.toString() ?? mangaId,
-      sourceId: config.id,
-      sourceName: config.name,
-      title: detailData['title']?.toString().trim() ?? mangaId,
-      coverUrl: _normalizeUrl(rawCover),
-      mangaType: formats.isNotEmpty ? formats.first : 'Unknown',
-      author: authors.isNotEmpty ? authors.first : null,
-      description: detailData['description']?.toString().trim() ??
-          'No synopsis available.',
-      genres: genres,
-      chapters: chapters,
-    );
-  }
-
-  Future<ChapterPages> _v1ListGetChapterPages(
-    String chapterId, {
-    String? mangaId,
-  }) async {
-    final uri = SecurityGuard.validateExternalUrl(
-      '$_v1ApiOrigin/chapter/detail/$chapterId',
-    );
-    final res = await AppHttpClient.instance.client
-        .get(uri, headers: _v1Headers)
-        .timeout(_timeout);
-    if (res.statusCode != 200) {
-      throw Exception('${config.name} API chapter HTTP ${res.statusCode}');
-    }
-    final data = (jsonDecode(res.body) as Map<String, dynamic>)['data']
-            as Map<String, dynamic>? ??
-        {};
-    final baseUrl =
-        (data['base_url']?.toString() ?? '').replaceAll(RegExp(r'/+$'), '');
-    final chObj = data['chapter'] as Map<String, dynamic>? ?? {};
-    final path = chObj['path']?.toString() ?? '';
-    final files = (chObj['data'] as List<dynamic>? ?? []).map((e) => e.toString());
-    final pages = files
-        .map((f) => '$baseUrl$path$f')
-        .where((u) => u.startsWith('http'))
-        .toList();
-    final chNum = (data['chapter_number'] as num?)?.toDouble() ?? 0.0;
-    final numStr = chNum == chNum.roundToDouble()
-        ? chNum.toInt().toString()
-        : chNum.toString();
-    return ChapterPages(
-      chapterId: chapterId,
-      mangaId: data['manga_id']?.toString() ?? mangaId ?? '',
-      sourceId: config.id,
-      title: chNum > 0 ? 'Chapter $numStr' : 'Chapter',
-      pages: pages,
-    );
-  }
 }
-
-

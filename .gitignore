@@ -13,4 +13,5 @@ mobile/android/local.properties
 .DS_Store
 agents.md
 CHANGES.md
+Work.md
 logs/
