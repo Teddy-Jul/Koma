@@ -38,6 +38,7 @@ class MangaSummary {
   final List<String> genres;
   final List<String> altTitles;
   final List<SourceMatch> alternatives;
+  final DateTime? updatedAt;
 
   const MangaSummary({
     required this.id,
@@ -53,6 +54,7 @@ class MangaSummary {
     this.genres = const [],
     this.altTitles = const [],
     this.alternatives = const [],
+    this.updatedAt,
   });
 
   MangaSummary copyWith({
@@ -60,6 +62,7 @@ class MangaSummary {
     double? chapterNumber,
     String? mangaType,
     List<String>? genres,
+    DateTime? updatedAt,
   }) =>
       MangaSummary(
         id: id,
@@ -75,6 +78,7 @@ class MangaSummary {
         genres: genres ?? this.genres,
         altTitles: altTitles,
         alternatives: alternatives,
+        updatedAt: updatedAt ?? this.updatedAt,
       );
 
   factory MangaSummary.fromJson(Map<String, dynamic> json) {
@@ -95,6 +99,9 @@ class MangaSummary {
           .map((e) => e.toString())
           .toList(),
       alternatives: alts,
+      updatedAt: json['updated_at'] != null
+          ? DateTime.tryParse(json['updated_at'].toString())
+          : null,
     );
   }
 }

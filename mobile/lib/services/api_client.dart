@@ -268,8 +268,10 @@ class ApiClient {
     }
 
     final merged = compare ? mergeAndCompare(allItems) : allItems;
+    final ordered =
+        (compare && trimmed.isEmpty) ? orderByRecencyWithFallback(merged) : merged;
     final filtered =
-        trimmed.isNotEmpty ? _filterByRelevance(merged, trimmed) : merged;
+        trimmed.isNotEmpty ? _filterByRelevance(ordered, trimmed) : ordered;
     final finalItems = await Future.wait(
       filtered.map((item) async {
         if (item.latestChapter != null && item.latestChapter!.isNotEmpty) {

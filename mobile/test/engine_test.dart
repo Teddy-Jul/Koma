@@ -162,4 +162,96 @@ void main() {
     expect(clean.contains('abc.def.ghi'), isFalse);
     expect(clean.contains('[REDACTED]'), isTrue);
   });
+
+  test('parseUpdatedAt parses ISO, epoch, and EN/ID relative timestamps', () {
+    final now = DateTime(2026, 12, 11, 14, 30);
+    expect(
+      parseUpdatedAt('2026-12-11T10:00:00Z')?.toUtc(),
+      DateTime.utc(2026, 12, 11, 10, 0),
+    );
+    expect(
+      parseUpdatedAt(1700000000)?.toUtc(),
+      DateTime.fromMillisecondsSinceEpoch(1700000000 * 1000, isUtc: true),
+    );
+    expect(
+      parseUpdatedAt('37 menit lalu', now: now),
+      DateTime(2026, 12, 11, 13, 53),
+    );
+    expect(
+      parseUpdatedAt('2h ago', now: now),
+      DateTime(2026, 12, 11, 12, 30),
+    );
+    expect(
+      parseUpdatedAt('Yesterday', now: now),
+      DateTime(2026, 12, 10, 14, 30),
+    );
+  });
+
+  test('mergeAndCompare breaks chapter ties using newer updatedAt', () {
+    final older = MangaSummary(
+      id: '1',
+      sourceId: 'src_a',
+      sourceName: 'Source A',
+      title: 'Solo Leveling',
+      coverUrl: 'a.jpg',
+      latestChapter: 'Ch. 100',
+      chapterNumber: 100,
+      mangaType: 'Manhwa',
+      langs: ['en'],
+      updatedAt: DateTime(2026, 12, 10, 10),
+    );
+    final newer = MangaSummary(
+      id: '2',
+      sourceId: 'src_b',
+      sourceName: 'Source B',
+      title: 'Solo Leveling',
+      coverUrl: 'b.jpg',
+      latestChapter: 'Ch. 100',
+      chapterNumber: 100,
+      mangaType: 'Manhwa',
+      langs: ['en'],
+      updatedAt: DateTime(2026, 12, 11, 14),
+    );
+    final merged = mergeAndCompare([older, newer]);
+    expect(merged.length, 1);
+    expect(merged.first.sourceId, 'src_b');
+  });
+
+  test('orderByRecencyWithFallback sorts dated items newest-first and interleaves undated', () {
+    final dOld = MangaSummary(
+      id: '1',
+      sourceId: 's1',
+      sourceName: 'S1',
+      title: 'Old',
+      coverUrl: '',
+      chapterNumber: 10,
+      mangaType: 'Manga',
+      langs: ['en'],
+      updatedAt: DateTime(2026, 12, 10),
+    );
+    final dNew = MangaSummary(
+      id: '2',
+      sourceId: 's1',
+      sourceName: 'S1',
+      title: 'New',
+      coverUrl: '',
+      chapterNumber: 12,
+      mangaType: 'Manga',
+      langs: ['en'],
+      updatedAt: DateTime(2026, 12, 11, 12),
+    );
+    const noDate = MangaSummary(
+      id: '3',
+      sourceId: 's2',
+      sourceName: 'S2',
+      title: 'NoDate',
+      coverUrl: '',
+      chapterNumber: 5,
+      mangaType: 'Manga',
+      langs: ['en'],
+    );
+    final ordered = orderByRecencyWithFallback([dOld, noDate, dNew]);
+    expect(ordered.first.id, '2');
+    expect(ordered.any((m) => m.id == '3'), isTrue);
+  });
 }

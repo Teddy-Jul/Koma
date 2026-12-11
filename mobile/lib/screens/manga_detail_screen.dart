@@ -46,6 +46,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
   bool _streamingChapters = false;
   int _loadGen = 0;
   final Set<String> _failedSources = {};
+  final Map<String, int> _altChapterCounts = {};
   bool _bookmarked = false;
   String? _error;
 
@@ -142,12 +143,15 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
         final merged = _mergeDetailChapters(detail, previousDetail);
         setState(() {
           _detail = merged;
+          _altChapterCounts['$_activeSourceId|$_activeMangaId'] =
+              merged.chapters.length;
           _bookmarked = isBm;
           _history = hist;
           _readChapterTimestamps = readTimestamps;
           _loading = false;
           _refreshing = false;
         });
+        _loadCachedAltCounts(widget.langs);
         if (isBm && detail.chapters.isNotEmpty) {
           final latest = detail.chapters.first;
           final latestNum = double.tryParse(latest.number) ?? 0.0;
@@ -208,6 +212,21 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _loadCachedAltCounts(List<String> langs) async {
+    for (final alt in _alternatives) {
+      final key = '${alt.sourceId}|${alt.mangaId}';
+      if (_altChapterCounts.containsKey(key)) continue;
+      final cached = await LocalDb.instance.getCachedMangaDetail(
+        alt.sourceId,
+        alt.mangaId,
+        langs,
+      );
+      if (cached != null && mounted) {
+        setState(() => _altChapterCounts[key] = cached.chapters.length);
+      }
+    }
   }
 
   Future<void> _openInWebView() async {
@@ -585,9 +604,13 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
             children: _alternatives.map((alt) {
               final selected = alt.sourceId == _activeSourceId &&
                   alt.mangaId == _activeMangaId;
+              final count = _altChapterCounts['${alt.sourceId}|${alt.mangaId}'];
+              final chText = alt.latestChapter ?? '?';
               return ChoiceChip(
                 label: Text(
-                  '${alt.sourceName} (${alt.latestChapter ?? "?"})',
+                  count != null
+                      ? '${alt.sourceName} ($chText • $count ch)'
+                      : '${alt.sourceName} ($chText)',
                 ),
                 selected: selected,
                 onSelected: (_) {

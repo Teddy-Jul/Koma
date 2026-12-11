@@ -1,5 +1,6 @@
 mod compare;
 mod models;
+mod notifications;
 mod proxy;
 mod security;
 mod sources;
@@ -32,6 +33,7 @@ pub struct AppState {
     pub list_cache: Cache<String, Vec<MangaSummary>>,
     pub detail_cache: Cache<String, MangaDetail>,
     pub pages_cache: Cache<String, ChapterPages>,
+    pub subscriptions: Arc<notifications::SubscriptionStore>,
 }
 
 #[derive(Serialize)]
@@ -435,9 +437,11 @@ async fn main() {
             .max_capacity(300)
             .time_to_live(Duration::from_secs(900))
             .build(),
+        subscriptions: Arc::new(notifications::SubscriptionStore::new()),
     };
 
     let app = Router::new()
+        .route("/health", get(|| async { Json(serde_json::json!({ "status": "ok" })) }))
         .route("/api/sources", get(get_sources))
         .route("/api/sources/catalog", get(get_catalog))
         .route("/api/sources/install", post(install_from_catalog))
@@ -447,6 +451,11 @@ async fn main() {
         .route("/api/manga/:source/:id", get(get_manga_detail))
         .route("/api/chapter/:source/:chapter_id", get(get_chapter_pages))
         .route("/api/proxy/image", get(proxy::proxy_image))
+        .route("/api/subscriptions/sync", post(notifications::sync_subscriptions))
+        .route(
+            "/api/cron/check-updates",
+            get(notifications::cron_check_updates).post(notifications::cron_check_updates),
+        )
         .layer(
             CorsLayer::new()
                 .allow_origin(Any)
@@ -455,10 +464,11 @@ async fn main() {
         )
         .with_state(state);
 
-    let addr = "0.0.0.0:3001";
-    println!("Komik Rust backend listening on http://{addr}");
-    let listener = tokio::net::TcpListener::bind(addr)
+    let port = std::env::var("PORT").unwrap_or_else(|_| "3001".to_string());
+    let addr = format!("0.0.0.0:{port}");
+    println!("Koma Rust backend listening on http://{addr}");
+    let listener = tokio::net::TcpListener::bind(&addr)
         .await
-        .expect("Failed to bind port 3001");
+        .expect("Failed to bind port");
     axum::serve(listener, app).await.expect("Server error");
 }

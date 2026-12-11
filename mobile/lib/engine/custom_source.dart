@@ -644,7 +644,9 @@ class CustomSiteSource extends MangaSource {
         ? _buildCustomLatestUrl(serverTypePath, page)
         : (serverSortPath != null && serverSortPath.isNotEmpty)
             ? _buildCustomLatestUrl(serverSortPath, page)
-            : (customLatest != null && customLatest.isNotEmpty)
+            : (customLatest != null &&
+                    customLatest.isNotEmpty &&
+                    config.preset != SitePreset.htmxArchive)
                 ? _buildCustomLatestUrl(customLatest, page)
                 : switch (config.preset) {
                     SitePreset.htmxArchive => page <= 1

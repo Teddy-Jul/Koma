@@ -185,12 +185,22 @@ List<MangaSummary> applyMangaFilters(
 
   if (filter.sortBy == 'Last Updated') {
     visible.sort((a, b) {
+      final at = a.updatedAt;
+      final bt = b.updatedAt;
+      if (at != null && bt != null) {
+        final cmp = bt.compareTo(at);
+        if (cmp != 0) return cmp;
+      } else if (bt != null) {
+        return 1;
+      } else if (at != null) {
+        return -1;
+      }
       final aHas =
           (a.latestChapter != null && a.latestChapter!.isNotEmpty) ? 1 : 0;
       final bHas =
           (b.latestChapter != null && b.latestChapter!.isNotEmpty) ? 1 : 0;
       if (bHas != aHas) return bHas.compareTo(aHas);
-      return 0;
+      return b.chapterNumber.compareTo(a.chapterNumber);
     });
   } else if (filter.sortBy == 'Most Chapters') {
     visible.sort((a, b) => b.chapterNumber.compareTo(a.chapterNumber));

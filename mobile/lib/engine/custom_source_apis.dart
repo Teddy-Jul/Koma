@@ -141,6 +141,9 @@ extension _CustomSourceApis on CustomSiteSource {
       langs: config.langs,
       genres: genres,
       altTitles: altTitles,
+      updatedAt: parseUpdatedAt(
+        attrs['latestUploadedAt'] ?? attrs['updatedAt'] ?? attrs['createdAt'],
+      ),
     );
   }
 
@@ -410,6 +413,11 @@ extension _CustomSourceApis on CustomSiteSource {
       langs: config.langs,
       genres: genres,
       altTitles: altTitles,
+      updatedAt: parseUpdatedAt(
+        item['latest_chapter_time'] ??
+            item['updated_at'] ??
+            item['created_at'],
+      ),
     );
   }
 
@@ -664,6 +672,9 @@ extension _CustomSourceApis on CustomSiteSource {
       langs: config.langs,
       altTitles: altTitles,
       genres: genres,
+      updatedAt: parseUpdatedAt(
+        item['updated_at'] ?? item['last_updated'] ?? item['created_at'],
+      ),
     );
   }
 

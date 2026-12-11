@@ -121,6 +121,37 @@ extension _CustomSourceParsers on CustomSiteSource {
     return 'Unknown';
   }
 
+  DateTime? _extractCardUpdatedAt(dynamic el, {DateTime? now}) {
+    if (el == null) return null;
+    try {
+      final timeEl = el.querySelector('time[datetime], time[data-time], [data-time]');
+      if (timeEl != null) {
+        final dt = parseUpdatedAt(
+          timeEl.attributes['datetime'] ??
+              timeEl.attributes['data-time'] ??
+              timeEl.text,
+          now: now,
+        );
+        if (dt != null) return dt;
+      }
+      final dateEl = el.querySelector(
+        '.date, .time, .updated, .chapterdate, .ch-date, .post-on, time',
+      );
+      if (dateEl != null) {
+        final dt = parseUpdatedAt(dateEl.text, now: now);
+        if (dt != null) return dt;
+      }
+      final rel = RegExp(
+        r'\b(\d+\s*(?:(?:detik|menit|jam|hari|minggu|bulan|tahun)\s*(?:yang\s+lalu|lalu)|(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?|[smhdwy])\s*ago))\b',
+        caseSensitive: false,
+      ).firstMatch(el.text.toString());
+      if (rel != null) {
+        return parseUpdatedAt(rel.group(1), now: now);
+      }
+    } catch (_) {}
+    return null;
+  }
+
   bool _isNavOrAd(dynamic el) {
     var cur = el.parent;
     while (cur != null) {
@@ -185,6 +216,7 @@ extension _CustomSourceParsers on CustomSiteSource {
 
   List<MangaSummary> _parseCards(String body) {
     final doc = html_parser.parse(body);
+    final parseNow = DateTime.now();
 
     final inertiaRaw =
         doc.querySelector('#app[data-page], [data-page]')?.attributes['data-page'];
@@ -440,6 +472,7 @@ extension _CustomSourceParsers on CustomSiteSource {
           mangaType: mangaType,
           langs: config.langs,
           genres: genres,
+          updatedAt: _extractCardUpdatedAt(card, now: parseNow),
         ),
       );
     }
@@ -478,6 +511,7 @@ extension _CustomSourceParsers on CustomSiteSource {
       navSeries.putIfAbsent(id, () => t);
     }
 
+    final parseNow = DateTime.now();
     final grouped = <String, MangaSummary>{};
     for (final a in doc.querySelectorAll('a[href*="/chapter/"], a[href*="-chapter-"]')) {
       final href = (a.attributes['href'] ?? '').toString().trim();
@@ -523,6 +557,7 @@ extension _CustomSourceParsers on CustomSiteSource {
         chapterNumber: chNum,
         mangaType: 'Manga',
         langs: config.langs,
+        updatedAt: _extractCardUpdatedAt(a.parent ?? a, now: parseNow),
       );
     }
     return grouped.values.toList();
@@ -564,6 +599,7 @@ extension _CustomSourceParsers on CustomSiteSource {
       'logo',
     };
 
+    final parseNow = DateTime.now();
     for (final a in doc.querySelectorAll('a')) {
       final href = (a.attributes['href'] ?? '').toString();
       if (href.isEmpty) continue;
@@ -736,6 +772,7 @@ extension _CustomSourceParsers on CustomSiteSource {
           mangaType: inferredType,
           langs: config.langs,
           genres: cardGenres,
+          updatedAt: _extractCardUpdatedAt(cardContainer, now: parseNow),
         ),
       );
     }
@@ -800,6 +837,12 @@ extension _CustomSourceParsers on CustomSiteSource {
             status: entry['status']?.toString(),
             langs: config.langs,
             genres: genres,
+            updatedAt: parseUpdatedAt(
+              lastCh?['created_at'] ??
+                  lastCh?['updated_at'] ??
+                  entry['updated_at'] ??
+                  entry['created_at'],
+            ),
           ),
         );
       }
@@ -1180,6 +1223,9 @@ extension _CustomSourceParsers on CustomSiteSource {
             langs: config.langs,
             altTitles: altTitles,
             genres: genres,
+            updatedAt: parseUpdatedAt(
+              item['updatedAt'] ?? item['updated_at'] ?? item['createdAt'],
+            ),
           ),
         );
       }

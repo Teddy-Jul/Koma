@@ -245,13 +245,16 @@ class _MangaPosterCard extends StatelessWidget {
           fit: StackFit.expand,
           children: [
             if (item.coverUrl.isNotEmpty)
-              CachedNetworkImage(
-                imageUrl: item.coverUrl,
-                httpHeaders: headers,
-                fit: BoxFit.cover,
-                placeholder: (_, __) => Container(color: Colors.black26),
-                errorWidget: (_, __, ___) => const Center(
-                  child: Icon(Icons.broken_image, size: 32),
+              Container(
+                color: Colors.black54,
+                child: CachedNetworkImage(
+                  imageUrl: item.coverUrl,
+                  httpHeaders: headers,
+                  fit: BoxFit.contain,
+                  placeholder: (_, __) => Container(color: Colors.black26),
+                  errorWidget: (_, __, ___) => const Center(
+                    child: Icon(Icons.broken_image, size: 32),
+                  ),
                 ),
               )
             else

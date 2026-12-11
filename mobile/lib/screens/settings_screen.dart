@@ -5,6 +5,7 @@ import '../services/api_client.dart';
 import '../services/app_logger.dart';
 import '../services/backup_service.dart';
 import '../services/local_db.dart';
+import '../services/notification_service.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -22,6 +23,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   int _intervalHours = 0;
   DateTime? _lastBackupAt;
   bool _backupBusy = false;
+  final TextEditingController _backendUrlCtrl = TextEditingController();
+  final TextEditingController _notifyUrlCtrl = TextEditingController();
+  bool _syncBusy = false;
 
   @override
   void initState() {
@@ -35,6 +39,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void dispose() {
     AppLogger.instance.revision.removeListener(_loadLogs);
+    _backendUrlCtrl.dispose();
+    _notifyUrlCtrl.dispose();
     super.dispose();
   }
 
@@ -42,12 +48,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final savedLangs = await LocalDb.instance.getSetting('langs', 'id,en');
     final mode = await LocalDb.instance.getSetting('reader_mode', 'vertical');
     final hideNsfw = await LocalDb.instance.getSetting('hide_nsfw', 'false');
+    final backendUrl = await LocalDb.instance.getSetting('backend_url', '');
+    final notifyUrl = await LocalDb.instance.getSetting('notify_url', '');
     final parsedLangs = savedLangs
         .split(',')
         .map((s) => s.trim().toLowerCase())
         .where((s) => s.isNotEmpty)
         .toList();
     if (!mounted) return;
+    _backendUrlCtrl.text = backendUrl;
+    _notifyUrlCtrl.text = notifyUrl;
     setState(() {
       _langs = parsedLangs.isNotEmpty ? parsedLangs : ['id', 'en'];
       _readerMode = mode == 'paged' ? 'paged' : 'vertical';
@@ -276,6 +286,91 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  Widget _buildBackendSyncSection() {
+    return _buildSectionCard(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Sync all Library bookmarks (grouped or ungrouped) so your Render backend can send push notifications when new chapters release.',
+              style: TextStyle(fontSize: 12, color: Colors.white70),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _backendUrlCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Backend URL (Render)',
+                hintText: 'https://koma-backend.onrender.com',
+                isDense: true,
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _notifyUrlCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Notification URL (ntfy.sh or webhook)',
+                hintText: 'https://ntfy.sh/koma-yourname',
+                isDense: true,
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                icon: _syncBusy
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.sync),
+                label: const Text('Save & Sync Bookmarks'),
+                onPressed: _syncBusy
+                    ? null
+                    : () async {
+                        setState(() => _syncBusy = true);
+                        try {
+                          await LocalDb.instance.setSetting(
+                            'backend_url',
+                            _backendUrlCtrl.text.trim(),
+                          );
+                          await LocalDb.instance.setSetting(
+                            'notify_url',
+                            _notifyUrlCtrl.text.trim(),
+                          );
+                          final count = await NotificationService.instance
+                              .syncBookmarksToBackend(throwOnError: true);
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                count == null
+                                    ? 'Saved (enter both URLs to enable sync).'
+                                    : 'Synced $count bookmark(s) to server!',
+                              ),
+                            ),
+                          );
+                        } catch (e) {
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Sync failed: $e')),
+                          );
+                        } finally {
+                          if (mounted) setState(() => _syncBusy = false);
+                        }
+                      },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildReaderSection() {
     return _buildSectionCard(
       child: ListTile(
@@ -497,6 +592,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _buildReaderSection(),
           _sectionHeader('Saves & Backup'),
           _buildSavesSection(),
+          _sectionHeader('Bookmark Update Server (Optional)'),
+          _buildBackendSyncSection(),
           _sectionHeader('Privacy & Cookies'),
           _buildPrivacySection(),
           _sectionHeader('Logs & Diagnostics'),

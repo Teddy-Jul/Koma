@@ -1,5 +1,11 @@
+import 'dart:convert';
+
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
+import '../engine/custom_source.dart';
+import '../engine/http_client.dart';
+import '../engine/manga_source.dart';
+import '../engine/security.dart';
 import '../models/manga.dart';
 import 'api_client.dart';
 import 'app_logger.dart';
@@ -25,6 +31,7 @@ class NotificationService {
           AndroidFlutterLocalNotificationsPlugin>();
       await androidPlugin?.requestNotificationsPermission();
       _initialized = true;
+      LocalDb.instance.libraryRevision.addListener(_onLibraryChanged);
       AppLogger.instance.info('NOTIFY', 'Notification service initialized');
     } catch (e) {
       AppLogger.instance.error('NOTIFY', 'Notification init failed', e);
@@ -111,5 +118,81 @@ class NotificationService {
       AppLogger.instance.error('UPDATES', 'Bookmark update check failed', e);
     }
     return updatesCount;
+  }
+
+  void _onLibraryChanged() {
+    syncBookmarksToBackend().catchError((_) => null);
+  }
+
+  /// Sync all Library bookmarks (both grouped and ungrouped) to the optional
+  /// external update-checker backend so it can push notifications when new
+  /// chapters are released.
+  Future<int?> syncBookmarksToBackend({bool throwOnError = false}) async {
+    try {
+      final rawBackend =
+          (await LocalDb.instance.getSetting('backend_url', '')).trim();
+      final rawNotify =
+          (await LocalDb.instance.getSetting('notify_url', '')).trim();
+      if (rawBackend.isEmpty || rawNotify.isEmpty) return null;
+
+      final backendUri = SecurityGuard.validateExternalUrl(
+        rawBackend.endsWith('/')
+            ? rawBackend.substring(0, rawBackend.length - 1)
+            : rawBackend,
+      );
+      SecurityGuard.validateExternalUrl(rawNotify);
+
+      var deviceId =
+          (await LocalDb.instance.getSetting('device_id', '')).trim();
+      if (deviceId.isEmpty) {
+        deviceId = 'koma_${DateTime.now().millisecondsSinceEpoch}';
+        await LocalDb.instance.setSetting('device_id', deviceId);
+      }
+
+      await SourceRegistry.instance.init();
+      final bookmarks = await LocalDb.instance.getBookmarks();
+      final items = <Map<String, dynamic>>[];
+      for (final bm in bookmarks) {
+        final src = SourceRegistry.instance.get(bm.sourceId);
+        if (src is! CustomSiteSource) continue;
+        final detailUrl = src.resolveDetailUrl(bm.mangaId);
+        if (detailUrl.isEmpty) continue;
+        items.add({
+          'source_id': bm.sourceId,
+          'manga_id': bm.mangaId,
+          'title': bm.title,
+          'detail_url': detailUrl,
+          'last_chapter_number': bm.lastChapterNumber,
+        });
+      }
+
+      final syncUri = Uri.parse('${backendUri.toString()}/api/subscriptions/sync');
+      final res = await AppHttpClient.instance.client
+          .post(
+            syncUri,
+            headers: const {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'device_id': deviceId,
+              'notify_url': rawNotify,
+              'items': items,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw Exception('HTTP ${res.statusCode}: ${res.body}');
+      }
+      final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+      final synced = (decoded['synced'] as num?)?.toInt() ?? items.length;
+      AppLogger.instance.info(
+        'SYNC',
+        'Synced $synced bookmark(s) to update backend',
+      );
+      return synced;
+    } catch (e) {
+      AppLogger.instance.warn('SYNC', 'Backend bookmark sync failed: $e');
+      if (throwOnError) rethrow;
+      return null;
+    }
   }
 }
