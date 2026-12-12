@@ -1,11 +1,13 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import '../engine/custom_source.dart';
 import '../engine/manga_source.dart';
 import '../models/manga.dart';
-import '../services/api_client.dart';
+import '../services/feed_service.dart';
 import '../services/local_db.dart';
+import '../services/reader_service.dart';
+import 'detail/chapter_list_section.dart';
+import 'detail/manga_detail_header.dart';
 import 'reader_screen.dart';
 import 'similar_series_screen.dart';
 import 'webview_screen.dart';
@@ -104,7 +106,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
       _error = null;
     });
     try {
-      final detail = await ApiClient.instance
+      final detail = await ReaderService.instance
           .getMangaDetail(
         sourceId: _activeSourceId,
         mangaId: _activeMangaId,
@@ -293,7 +295,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
   }
 
   Future<void> _refreshCrossSourceMatches(MangaDetail detail) async {
-    final found = await ApiClient.instance.findCrossSourceMatches(
+    final found = await FeedService.instance.findCrossSourceMatches(
       title: detail.title,
       langs: widget.langs,
     );
@@ -305,7 +307,6 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
     for (final m in found) {
       bySource.putIfAbsent(m.sourceId, () => m);
     }
-    // Ensure active source is included with accurate latest chapter count
     final topCh = detail.chapters.isNotEmpty ? detail.chapters.first : null;
     final topNum = topCh != null ? (double.tryParse(topCh.number) ?? 0.0) : 0.0;
     bySource[detail.sourceId] = SourceMatch(
@@ -369,7 +370,10 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
 
     if (action == 'read') {
       await LocalDb.instance.markChapterRead(d.sourceId, d.id, ch.id);
-      setState(() => _readChapterTimestamps[ch.id] = DateTime.now().millisecondsSinceEpoch);
+      setState(
+        () => _readChapterTimestamps[ch.id] =
+            DateTime.now().millisecondsSinceEpoch,
+      );
     } else if (action == 'unread') {
       await LocalDb.instance.markChapterUnread(d.sourceId, d.id, ch.id);
       setState(() => _readChapterTimestamps.remove(ch.id));
@@ -469,8 +473,9 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
                   )
                 : const Icon(Icons.refresh),
             tooltip: 'Refresh Chapters',
-            onPressed:
-                (_loading || _refreshing) ? null : () => _load(forceRefresh: true),
+            onPressed: (_loading || _refreshing)
+                ? null
+                : () => _load(forceRefresh: true),
           ),
           IconButton(
             icon: Icon(_bookmarked ? Icons.bookmark : Icons.bookmark_border),
@@ -531,333 +536,57 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
 
   Widget _buildDetail(String coverUrl) {
     final d = _detail!;
-    final headers = ApiClient.instance.imageHeadersFor(_activeSourceId);
     return RefreshIndicator(
       onRefresh: () => _load(forceRefresh: true),
       child: ListView(
         padding: const EdgeInsets.all(14),
         children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(10),
-              child: SizedBox(
-                width: 110,
-                height: 158,
-                child: coverUrl.isNotEmpty
-                    ? CachedNetworkImage(
-                        imageUrl: coverUrl,
-                        httpHeaders: headers,
-                        fit: BoxFit.cover,
-                        errorWidget: (_, __, ___) =>
-                            const Icon(Icons.broken_image),
-                      )
-                    : Container(color: Colors.black26),
-              ),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    (d.title.contains('title_no=') ||
-                            (d.title.contains('/') &&
-                                widget.initialTitle.isNotEmpty))
-                        ? widget.initialTitle
-                        : d.title,
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text('Source: ${d.sourceName}'),
-                  if (d.author != null) Text('Author: ${d.author}'),
-                  if (d.status != null) Text('Status: ${d.status}'),
-                  const SizedBox(height: 10),
-                  if (d.chapters.isNotEmpty)
-                    FilledButton.icon(
-                      onPressed: () =>
-                          _openChapter(_targetReadChapter(d.chapters)),
-                      icon: const Icon(Icons.play_arrow),
-                      label: Text(
-                        _history != null
-                            ? 'Continue Ch. ${_history!.chapterNumber}'
-                            : 'Start Reading',
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ],
-        ),
-        if (_alternatives.length > 1) ...[
-          const SizedBox(height: 14),
-          const Text(
-            'Compare Sources (Switch Website)',
-            style: TextStyle(fontWeight: FontWeight.bold),
+          MangaDetailHeader(
+            detail: d,
+            coverUrl: coverUrl,
+            initialTitle: widget.initialTitle,
+            activeSourceId: _activeSourceId,
+            activeMangaId: _activeMangaId,
+            alternatives: _alternatives,
+            altChapterCounts: _altChapterCounts,
+            history: _history,
+            onStartReading: () => _openChapter(_targetReadChapter(d.chapters)),
+            onSelectAlternative: (alt) {
+              setState(() {
+                _activeSourceId = alt.sourceId;
+                _activeMangaId = alt.mangaId;
+              });
+              _load();
+            },
+            onOpenSimilar: _openSimilarSeries,
           ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: _alternatives.map((alt) {
-              final selected = alt.sourceId == _activeSourceId &&
-                  alt.mangaId == _activeMangaId;
-              final count = _altChapterCounts['${alt.sourceId}|${alt.mangaId}'];
-              final chText = alt.latestChapter ?? '?';
-              return ChoiceChip(
-                label: Text(
-                  count != null
-                      ? '${alt.sourceName} ($chText • $count ch)'
-                      : '${alt.sourceName} ($chText)',
-                ),
-                selected: selected,
-                onSelected: (_) {
-                  if (selected) return;
-                  setState(() {
-                    _activeSourceId = alt.sourceId;
-                    _activeMangaId = alt.mangaId;
-                  });
-                  _load();
-                },
-              );
-            }).toList(),
+          const Divider(height: 28),
+          ChapterListSection(
+            chapters: d.chapters,
+            history: _history,
+            readChapterTimestamps: _readChapterTimestamps,
+            chaptersNewestFirst: _chaptersNewestFirst,
+            sequentialNumbering: _sequentialNumbering,
+            streamingChapters: _streamingChapters,
+            refreshing: _refreshing,
+            onToggleSequential: () {
+              final next = !_sequentialNumbering;
+              setState(() => _sequentialNumbering = next);
+              LocalDb.instance
+                  .setSetting(
+                    'chapter_numbering',
+                    next ? 'sequential' : 'source',
+                  )
+                  .ignore();
+            },
+            onToggleSort: () => setState(
+              () => _chaptersNewestFirst = !_chaptersNewestFirst,
+            ),
+            onOpenChapter: _openChapter,
+            onLongPressChapter: (ch, isRead) =>
+                _showChapterActions(ch, d.chapters, isRead),
           ),
         ],
-        const SizedBox(height: 14),
-        Text(d.description, style: const TextStyle(height: 1.4)),
-        if (d.genres.isNotEmpty) ...[
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: d.genres
-                .take(12)
-                .map((g) => Chip(
-                      label: Text(g, style: const TextStyle(fontSize: 11)),
-                      visualDensity: VisualDensity.compact,
-                    ))
-                .toList(),
-          ),
-        ],
-        const SizedBox(height: 14),
-        OutlinedButton.icon(
-          onPressed: _openSimilarSeries,
-          icon: const Icon(Icons.auto_awesome, size: 18),
-          label: const Text('Similar / Readers Also Like'),
-        ),
-        const Divider(height: 28),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Row(
-              children: [
-                Text(
-                  (d.chapters.length == 1 &&
-                          ((d.chapters.first.title ?? '')
-                                  .toLowerCase()
-                                  .startsWith('single issue') ||
-                              (d.chapters.first.title ?? '')
-                                  .toLowerCase()
-                                  .startsWith('oneshot')))
-                      ? (d.chapters.first.title ?? 'Single Issue')
-                      : 'Chapters (${d.chapters.length})',
-                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                ),
-                if (_streamingChapters || _refreshing) ...[
-                  const SizedBox(width: 8),
-                  const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                ],
-              ],
-            ),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextButton.icon(
-                  onPressed: () {
-                    final next = !_sequentialNumbering;
-                    setState(() => _sequentialNumbering = next);
-                    LocalDb.instance
-                        .setSetting(
-                          'chapter_numbering',
-                          next ? 'sequential' : 'source',
-                        )
-                        .ignore();
-                  },
-                  icon: const Icon(Icons.format_list_numbered, size: 18),
-                  label: Text(_sequentialNumbering ? '1..N' : 'Source'),
-                ),
-                TextButton.icon(
-                  onPressed: () => setState(
-                    () => _chaptersNewestFirst = !_chaptersNewestFirst,
-                  ),
-                  icon: const Icon(Icons.swap_vert, size: 18),
-                  label: Text(_chaptersNewestFirst ? 'Newest' : 'Oldest'),
-                ),
-              ],
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        ...(() {
-          final asc = List<ChapterSummary>.from(d.chapters)
-            ..sort((a, b) {
-              final na = double.tryParse(a.number) ?? 0.0;
-              final nb = double.tryParse(b.number) ?? 0.0;
-              return na.compareTo(nb);
-            });
-          final seqById = <String, int>{
-            for (var i = 0; i < asc.length; i++) asc[i].id: i + 1,
-          };
-          final sorted = _chaptersNewestFirst ? asc.reversed.toList() : asc;
-
-          Widget buildMissingRow(int count) {
-            return Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Divider(
-                      color: Colors.amber.withValues(alpha: 0.35),
-                      thickness: 1,
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    child: Text(
-                      'Missing $count chapter${count == 1 ? '' : 's'}',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontStyle: FontStyle.italic,
-                        color: Colors.amber.shade300,
-                      ),
-                    ),
-                  ),
-                  Expanded(
-                    child: Divider(
-                      color: Colors.amber.withValues(alpha: 0.35),
-                      thickness: 1,
-                    ),
-                  ),
-                ],
-              ),
-            );
-          }
-
-          Widget buildChapterTile(ChapterSummary ch) {
-            final seqNum = seqById[ch.id];
-            final baseLabel = _sequentialNumbering && seqNum != null
-                ? 'Chapter $seqNum'
-                : 'Chapter ${ch.number}';
-            final useAuthorTitle = ch.id.contains('episode_no=') &&
-                ch.title != null &&
-                ch.title!.trim().isNotEmpty;
-            final extra = (!useAuthorTitle &&
-                    ch.title != null &&
-                    ch.title!.trim().isNotEmpty &&
-                    ch.title!.trim().toLowerCase() !=
-                        'chapter ${ch.number}'.toLowerCase())
-                ? ' - ${ch.title}'
-                : '';
-            final displayTitle =
-                useAuthorTitle ? ch.title!.trim() : '$baseLabel$extra';
-            final readAt = _readChapterTimestamps[ch.id] ??
-                (_history?.chapterId == ch.id ? _history!.readAt : null);
-            final isRead = readAt != null;
-            final readLabel = (readAt != null && readAt > 0)
-                ? 'Read ${LocalDb.formatReadAt(readAt)}'
-                : null;
-            final origLabel = (_sequentialNumbering &&
-                    seqNum != null &&
-                    ch.number != seqNum.toString())
-                ? 'Src #${ch.number}'
-                : null;
-            return ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(
-                displayTitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: isRead ? TextStyle(color: Colors.grey.shade500) : null,
-              ),
-              subtitle: (ch.lang != null ||
-                      ch.releasedAt != null ||
-                      readLabel != null ||
-                      origLabel != null)
-                  ? Text(
-                      [
-                        if (ch.lang != null) ch.lang!.toUpperCase(),
-                        if (origLabel != null) origLabel,
-                        if (ch.releasedAt != null) ch.releasedAt!,
-                        if (readLabel != null) readLabel,
-                      ].join(' • '),
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: isRead ? Colors.grey.shade600 : null,
-                      ),
-                    )
-                  : null,
-              trailing: Icon(
-                isRead ? Icons.check : Icons.chevron_right,
-                color: isRead ? Colors.grey.shade600 : null,
-                size: isRead ? 18 : null,
-              ),
-              onTap: () => _openChapter(ch),
-              onLongPress: () => _showChapterActions(ch, d.chapters, isRead),
-            );
-          }
-
-          final widgets = <Widget>[];
-          if (_sequentialNumbering || sorted.isEmpty) {
-            for (final ch in sorted) {
-              widgets.add(buildChapterTile(ch));
-            }
-            return widgets;
-          }
-
-          int? intPart(ChapterSummary ch) {
-            final n = double.tryParse(ch.number);
-            if (n == null || n <= 0) return null;
-            return n.floor();
-          }
-
-          if (!_chaptersNewestFirst) {
-            final firstInt = intPart(sorted.first);
-            if (firstInt != null && firstInt > 1) {
-              widgets.add(buildMissingRow(firstInt - 1));
-            }
-          }
-          int? prevInt;
-          for (final ch in sorted) {
-            final curInt = intPart(ch);
-            if (prevInt != null && curInt != null) {
-              final gap = (_chaptersNewestFirst
-                      ? prevInt - curInt
-                      : curInt - prevInt) -
-                  1;
-              if (gap > 0) {
-                widgets.add(buildMissingRow(gap));
-              }
-            }
-            widgets.add(buildChapterTile(ch));
-            if (curInt != null) prevInt = curInt;
-          }
-          if (_chaptersNewestFirst) {
-            final lastInt = intPart(sorted.last);
-            if (lastInt != null && lastInt > 1) {
-              widgets.add(buildMissingRow(lastInt - 1));
-            }
-          }
-          return widgets;
-        })(),
-      ],
       ),
     );
   }

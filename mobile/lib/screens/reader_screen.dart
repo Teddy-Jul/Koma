@@ -1,4 +1,3 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import '../engine/custom_source.dart';
@@ -6,6 +5,9 @@ import '../engine/manga_source.dart';
 import '../models/manga.dart';
 import '../services/api_client.dart';
 import '../services/local_db.dart';
+import '../services/reader_service.dart';
+import 'reader/chapter_panel_image.dart';
+import 'reader/reader_overlay.dart';
 import 'webview_screen.dart';
 
 class ReaderScreen extends StatefulWidget {
@@ -94,7 +96,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
 
     try {
-      final data = await ApiClient.instance
+      final data = await ReaderService.instance
           .getChapterPages(
             sourceId: widget.sourceId,
             chapterId: _currentChapter.id,
@@ -138,7 +140,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final nextCh = _adjacentChapter(1);
     if (nextCh == null || _preloadedChapterId == nextCh.id) return;
     _preloadedChapterId = nextCh.id;
-    ApiClient.instance
+    ReaderService.instance
         .getChapterPages(
           sourceId: widget.sourceId,
           chapterId: nextCh.id,
@@ -186,134 +188,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _goToChapter(target);
   }
 
-  void _showChapterPicker() {
-    final sorted = List<ChapterSummary>.from(widget.allChapters)
-      ..sort((a, b) {
-        final na = double.tryParse(a.number) ?? -1.0;
-        final nb = double.tryParse(b.number) ?? -1.0;
-        return nb.compareTo(na);
-      });
-    final currentIdx = sorted.indexWhere((c) => c.id == _currentChapter.id);
-    const itemHeight = 56.0;
-    final initialOffset =
-        currentIdx > 2 ? (currentIdx - 2) * itemHeight : 0.0;
-    final sheetScrollCtrl = ScrollController(initialScrollOffset: initialOffset);
-
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: const Color(0xFF14181E),
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      builder: (ctx) {
-        return SafeArea(
-          child: SizedBox(
-            height: MediaQuery.of(ctx).size.height * 0.65,
-            child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'Chapters (${sorted.length})',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 16,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close, color: Colors.white70),
-                        onPressed: () => Navigator.of(ctx).pop(),
-                      ),
-                    ],
-                  ),
-                ),
-                const Divider(height: 1, color: Colors.white12),
-                Expanded(
-                  child: ListView.builder(
-                    controller: sheetScrollCtrl,
-                    itemExtent: itemHeight,
-                    itemCount: sorted.length,
-                    itemBuilder: (_, index) {
-                      final ch = sorted[index];
-                      final isCurrent = ch.id == _currentChapter.id;
-                      final readAt = _readChapterTimestamps[ch.id];
-                      final isRead = readAt != null;
-                      final readLabel = (readAt != null && readAt > 0)
-                          ? 'Read ${LocalDb.formatReadAt(readAt)}'
-                          : null;
-                      final subtitleParts = [
-                        if (ch.releasedAt != null) ch.releasedAt!,
-                        if (readLabel != null) readLabel,
-                      ];
-                      final label = _chapterLabel(ch);
-                      return ListTile(
-                        dense: true,
-                        selected: isCurrent,
-                        selectedTileColor: Theme.of(context)
-                            .colorScheme
-                            .primary
-                            .withValues(alpha: 0.16),
-                        title: Text(
-                          label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: isCurrent
-                                ? Theme.of(context).colorScheme.primary
-                                : (isRead ? Colors.grey.shade500 : Colors.white),
-                            fontWeight: isCurrent
-                                ? FontWeight.w700
-                                : (isRead ? FontWeight.w400 : FontWeight.w500),
-                          ),
-                        ),
-                        subtitle: subtitleParts.isNotEmpty
-                            ? Text(
-                                subtitleParts.join(' • '),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: isRead && !isCurrent
-                                      ? Colors.grey.shade600
-                                      : Colors.white54,
-                                  fontSize: 12,
-                                ),
-                              )
-                            : null,
-                        trailing: isCurrent
-                            ? Icon(
-                                Icons.play_arrow,
-                                size: 18,
-                                color: Theme.of(context).colorScheme.primary,
-                              )
-                            : (isRead
-                                ? Icon(
-                                    Icons.check,
-                                    size: 18,
-                                    color: Colors.grey.shade500,
-                                  )
-                                : null),
-                        onTap: () {
-                          Navigator.of(ctx).pop();
-                          _goToChapter(ch);
-                        },
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    ).whenComplete(sheetScrollCtrl.dispose);
-  }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -325,124 +199,29 @@ class _ReaderScreenState extends State<ReaderScreen> {
             child: _buildReaderBody(),
           ),
           if (_showOverlay)
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              child: SafeArea(
-                child: Container(
-                  color: Colors.black.withValues(alpha: 0.78),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  child: Row(
-                    children: [
-                      IconButton(
-                        icon: const Icon(Icons.arrow_back, color: Colors.white),
-                        onPressed: () => Navigator.of(context).pop(),
-                      ),
-                      Expanded(
-                        child: Text(
-                          '${widget.mangaTitle} • ${_chapterLabel(_currentChapter)}',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w600,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.public, color: Colors.white),
-                        tooltip: 'Open in WebView',
-                        onPressed: _openInWebView,
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.refresh, color: Colors.white),
-                        tooltip: 'Refresh Chapter',
-                        onPressed: _loadPages,
-                      ),
-                      IconButton(
-                        icon: Icon(
-                          _verticalMode ? Icons.view_day : Icons.menu_book,
-                          color: Colors.white,
-                        ),
-                        tooltip: _verticalMode
-                            ? 'Switch to Paged Mode'
-                            : 'Switch to Vertical Mode',
-                        onPressed: () =>
-                            setState(() => _verticalMode = !_verticalMode),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+            ReaderTopBar(
+              title: '${widget.mangaTitle} • ${_chapterLabel(_currentChapter)}',
+              verticalMode: _verticalMode,
+              onBack: () => Navigator.of(context).pop(),
+              onOpenWebView: _openInWebView,
+              onRefresh: _loadPages,
+              onToggleMode: () =>
+                  setState(() => _verticalMode = !_verticalMode),
             ),
           if (_showOverlay)
-            Positioned(
-              bottom: 0,
-              left: 0,
-              right: 0,
-              child: SafeArea(
-                child: Container(
-                  color: Colors.black.withValues(alpha: 0.78),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      TextButton.icon(
-                        onPressed: () => _goRelativeChapter(-1),
-                        icon: const Icon(Icons.chevron_left),
-                        label: const Text('Prev'),
-                      ),
-                      Expanded(
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(8),
-                          onTap: widget.allChapters.isEmpty
-                              ? null
-                              : _showChapterPicker,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 8,
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    '${_chapterLabel(_currentChapter)} • ${_pages?.pages.length ?? 0} pages',
-                                    textAlign: TextAlign.center,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                                if (widget.allChapters.isNotEmpty) ...[
-                                  const SizedBox(width: 4),
-                                  const Icon(
-                                    Icons.keyboard_arrow_up,
-                                    size: 18,
-                                    color: Colors.white70,
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                      TextButton.icon(
-                        onPressed: () => _goRelativeChapter(1),
-                        icon: const Icon(Icons.chevron_right),
-                        label: const Text('Next'),
-                      ),
-                    ],
-                  ),
-                ),
+            ReaderBottomBar(
+              chapterLabel: _chapterLabel(_currentChapter),
+              pageCount: _pages?.pages.length ?? 0,
+              hasChapterPicker: widget.allChapters.isNotEmpty,
+              onPrev: () => _goRelativeChapter(-1),
+              onNext: () => _goRelativeChapter(1),
+              onPickChapter: () => showReaderChapterPicker(
+                context: context,
+                allChapters: widget.allChapters,
+                currentChapter: _currentChapter,
+                readChapterTimestamps: _readChapterTimestamps,
+                chapterLabel: _chapterLabel,
+                onSelectChapter: _goToChapter,
               ),
             ),
         ],
@@ -544,53 +323,56 @@ class _ReaderScreenState extends State<ReaderScreen> {
             thickness: 8,
             radius: const Radius.circular(8),
             child: ListView.builder(
-            controller: _scrollCtrl,
-            physics: const ClampingScrollPhysics(),
-            itemCount: pages.length + 1,
-            itemBuilder: (context, index) {
-              if (index == pages.length) {
-                return Container(
-                  padding: const EdgeInsets.fromLTRB(20, 28, 20, 88),
-                  color: Colors.black,
-                  child: Column(
-                    children: [
-                      Text(
-                        'End of ${_chapterLabel(_currentChapter)}',
-                        style: const TextStyle(
-                          color: Colors.white70,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      if (nextCh != null)
-                        FilledButton.icon(
-                          onPressed: () => _goRelativeChapter(1),
-                          icon: const Icon(Icons.arrow_downward),
-                          label: Text(
-                            'Pull at bottom or tap for ${_chapterLabel(nextCh)}',
+              controller: _scrollCtrl,
+              physics: const ClampingScrollPhysics(),
+              itemCount: pages.length + 1,
+              itemBuilder: (context, index) {
+                if (index == pages.length) {
+                  return Container(
+                    padding: const EdgeInsets.fromLTRB(20, 28, 20, 88),
+                    color: Colors.black,
+                    child: Column(
+                      children: [
+                        Text(
+                          'End of ${_chapterLabel(_currentChapter)}',
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
                           ),
-                        )
-                      else
-                        const Text(
-                          'You are on the latest chapter.',
-                          style: TextStyle(color: Colors.white54, fontSize: 12),
                         ),
-                    ],
-                  ),
+                        const SizedBox(height: 12),
+                        if (nextCh != null)
+                          FilledButton.icon(
+                            onPressed: () => _goRelativeChapter(1),
+                            icon: const Icon(Icons.arrow_downward),
+                            label: Text(
+                              'Pull at bottom or tap for ${_chapterLabel(nextCh)}',
+                            ),
+                          )
+                        else
+                          const Text(
+                            'You are on the latest chapter.',
+                            style: TextStyle(
+                              color: Colors.white54,
+                              fontSize: 12,
+                            ),
+                          ),
+                      ],
+                    ),
+                  );
+                }
+                return ChapterPanelImage(
+                  url: pages[index],
+                  headers: headers,
+                  panelNumber: index + 1,
+                  fit: BoxFit.fitWidth,
+                  vertical: true,
                 );
-              }
-              return _ChapterPanelImage(
-                url: pages[index],
-                headers: headers,
-                panelNumber: index + 1,
-                fit: BoxFit.fitWidth,
-                vertical: true,
-              );
-            },
+              },
+            ),
           ),
         ),
-      ),
       );
     }
 
@@ -601,7 +383,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           minScale: 1.0,
           maxScale: 3.5,
           child: Center(
-            child: _ChapterPanelImage(
+            child: ChapterPanelImage(
               url: pages[index],
               headers: headers,
               panelNumber: index + 1,
@@ -611,89 +393,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
           ),
         );
       },
-    );
-  }
-}
-
-class _ChapterPanelImage extends StatefulWidget {
-  final String url;
-  final Map<String, String> headers;
-  final int panelNumber;
-  final BoxFit fit;
-  final bool vertical;
-
-  const _ChapterPanelImage({
-    required this.url,
-    required this.headers,
-    required this.panelNumber,
-    required this.fit,
-    required this.vertical,
-  });
-
-  @override
-  State<_ChapterPanelImage> createState() => _ChapterPanelImageState();
-}
-
-class _ChapterPanelImageState extends State<_ChapterPanelImage> {
-  int _retryCount = 0;
-
-  Future<void> _retry() async {
-    await CachedNetworkImage.evictFromCache(widget.url);
-    if (mounted) {
-      setState(() => _retryCount++);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return CachedNetworkImage(
-      key: ValueKey('${widget.url}#$_retryCount'),
-      imageUrl: widget.url,
-      httpHeaders: widget.headers,
-      fit: widget.fit,
-      placeholder: (_, __) => SizedBox(
-        height: widget.vertical ? 360 : 240,
-        child: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const CircularProgressIndicator(),
-              const SizedBox(height: 8),
-              Text(
-                'Loading Panel ${widget.panelNumber}...',
-                style: const TextStyle(color: Colors.white54, fontSize: 12),
-              ),
-            ],
-          ),
-        ),
-      ),
-      errorWidget: (_, __, ___) => Container(
-        height: widget.vertical ? 260 : 240,
-        width: double.infinity,
-        margin: const EdgeInsets.symmetric(vertical: 4),
-        padding: const EdgeInsets.all(16),
-        color: Colors.grey.shade900,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(Icons.broken_image, color: Colors.white54, size: 36),
-            const SizedBox(height: 8),
-            Text(
-              'Panel ${widget.panelNumber} failed to load',
-              style: const TextStyle(
-                color: Colors.white70,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(height: 10),
-            FilledButton.icon(
-              onPressed: _retry,
-              icon: const Icon(Icons.refresh, size: 18),
-              label: const Text('Retry'),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }
