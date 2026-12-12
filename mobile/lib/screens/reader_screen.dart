@@ -100,7 +100,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
             chapterId: _currentChapter.id,
             mangaId: widget.mangaId,
           )
-          .timeout(const Duration(seconds: 25));
+          .timeout(const Duration(seconds: 35));
 
       if (mounted) {
         setState(() {

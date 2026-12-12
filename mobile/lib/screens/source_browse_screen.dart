@@ -187,11 +187,37 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
               item.mangaType == 'Unknown' && detail.mangaType != 'Unknown';
           if (hasNewChapters || hasNewGenres || hasNewType) {
             final latest = detail.chapters.isNotEmpty ? detail.chapters.first : null;
+            final latestTitle = latest?.title ?? '';
+            String? oneshotLabel;
+            if (detail.chapters.length == 1 &&
+                latestTitle.toLowerCase().startsWith('oneshot')) {
+              final pm = RegExp(r'(\d+)\s*pages?', caseSensitive: false)
+                  .firstMatch(latestTitle);
+              if (pm != null) {
+                oneshotLabel = '${pm.group(1)} pages';
+              } else {
+                try {
+                  final cp = await ApiClient.instance
+                      .getChapterPages(
+                        sourceId: item.sourceId,
+                        chapterId: latest!.id,
+                        mangaId: item.id,
+                      )
+                      .timeout(const Duration(seconds: 6));
+                  if (cp.pages.isNotEmpty) {
+                    oneshotLabel = '${cp.pages.length} pages';
+                  }
+                } catch (_) {}
+              }
+              oneshotLabel ??= 'Oneshot';
+            }
             final num = latest != null
                 ? (double.tryParse(latest.number) ?? 0.0)
                 : item.chapterNumber;
             final updated = item.copyWith(
-              latestChapter: hasNewChapters ? 'Chapter ${latest!.number}' : null,
+              latestChapter: hasNewChapters
+                  ? (oneshotLabel ?? 'Chapter ${latest!.number}')
+                  : null,
               chapterNumber: hasNewChapters ? num : null,
               mangaType: hasNewType ? detail.mangaType : null,
               genres: hasNewGenres ? detail.genres : null,

@@ -1,7 +1,7 @@
 name: komik_reader
 description: High-performance multi-source manga reader with unified dashboard, language filtering, cross-source comparison, and bookmark update notifications.
 publish_to: 'none'
-version: 1.0.1+2
+version: 1.0.7+8
 
 environment:
   sdk: '>=3.4.0 <4.0.0'

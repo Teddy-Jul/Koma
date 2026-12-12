@@ -654,7 +654,12 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
             Row(
               children: [
                 Text(
-                  'Chapters (${d.chapters.length})',
+                  (d.chapters.length == 1 &&
+                          (d.chapters.first.title ?? '')
+                              .toLowerCase()
+                              .startsWith('oneshot'))
+                      ? (d.chapters.first.title ?? 'Oneshot')
+                      : 'Chapters (${d.chapters.length})',
                   style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                 ),
                 if (_streamingChapters || _refreshing) ...[

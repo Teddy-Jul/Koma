@@ -453,7 +453,7 @@ class ApiClient {
       throw Exception('Source paused for safety: $paused');
     }
 
-    final key = 'pages:$sourceId:$chapterId';
+    final key = 'pages:$sourceId:${mangaId ?? ''}:$chapterId';
     final cached = _pagesCache[key];
     if (cached != null && cached.isValid) return cached.value;
 

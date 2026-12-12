@@ -22,6 +22,7 @@ class _LibraryScreenState extends State<LibraryScreen>
   List<HistoryItem> _history = [];
   List<String> _groups = [];
   Map<String, String> _groupMap = {};
+  Set<String> _collapsedGroups = {};
   String _groupMode = 'none'; // 'none', 'custom', 'source'
   final Set<String> _selectedKeys = {};
   bool _checkingUpdates = false;
@@ -152,6 +153,7 @@ class _LibraryScreenState extends State<LibraryScreen>
       LocalDb.instance.getGroups('library'),
       LocalDb.instance.getGroupMap('library'),
       LocalDb.instance.getSetting('library_group_mode', 'none'),
+      LocalDb.instance.getCollapsedGroups('library'),
     ]);
     if (mounted) {
       setState(() {
@@ -160,6 +162,7 @@ class _LibraryScreenState extends State<LibraryScreen>
         _groups = results[2] as List<String>;
         _groupMap = results[3] as Map<String, String>;
         _groupMode = results[4] as String;
+        _collapsedGroups = results[5] as Set<String>;
       });
     }
   }
@@ -421,7 +424,18 @@ class _LibraryScreenState extends State<LibraryScreen>
         itemBuilder: (context, idx) {
           final entry = entries[idx];
           return ExpansionTile(
-            initiallyExpanded: true,
+            key: PageStorageKey('library:$_groupMode:${entry.key}'),
+            initiallyExpanded: !_collapsedGroups.contains(entry.key),
+            onExpansionChanged: (expanded) {
+              if (expanded) {
+                _collapsedGroups.remove(entry.key);
+              } else {
+                _collapsedGroups.add(entry.key);
+              }
+              LocalDb.instance
+                  .setGroupCollapsed('library', entry.key, !expanded)
+                  .ignore();
+            },
             leading: Icon(
               _groupMode == 'source'
                   ? Icons.public

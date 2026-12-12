@@ -22,6 +22,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
   Set<String> _incognitoIds = {};
   List<String> _groups = [];
   Map<String, String> _groupMap = {};
+  Set<String> _collapsedGroups = {};
   String _groupMode = 'none'; // 'none', 'custom', 'lang'
   final Set<String> _selectedIds = {};
   String _query = '';
@@ -129,6 +130,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
         LocalDb.instance.getGroups('sources'),
         LocalDb.instance.getGroupMap('sources'),
         LocalDb.instance.getSetting('sources_group_mode', 'none'),
+        LocalDb.instance.getCollapsedGroups('sources'),
       ]);
       if (mounted) {
         setState(() {
@@ -137,6 +139,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
           _groups = results[2] as List<String>;
           _groupMap = results[3] as Map<String, String>;
           _groupMode = results[4] as String;
+          _collapsedGroups = results[5] as Set<String>;
           _loading = false;
         });
       }
@@ -676,7 +679,18 @@ class _SourcesScreenState extends State<SourcesScreen> {
         itemBuilder: (context, idx) {
           final entry = entries[idx];
           return ExpansionTile(
-            initiallyExpanded: true,
+            key: PageStorageKey('sources:$_groupMode:${entry.key}'),
+            initiallyExpanded: !_collapsedGroups.contains(entry.key),
+            onExpansionChanged: (expanded) {
+              if (expanded) {
+                _collapsedGroups.remove(entry.key);
+              } else {
+                _collapsedGroups.add(entry.key);
+              }
+              LocalDb.instance
+                  .setGroupCollapsed('sources', entry.key, !expanded)
+                  .ignore();
+            },
             leading: Icon(
               _groupMode == 'lang'
                   ? Icons.translate

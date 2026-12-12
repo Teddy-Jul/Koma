@@ -486,6 +486,31 @@ class LocalDb {
     await setSetting('group_map_$namespace', jsonEncode(map));
   }
 
+  Future<Set<String>> getCollapsedGroups(String namespace) async {
+    final raw = await getSetting('collapsed_groups_$namespace', '[]');
+    try {
+      return (jsonDecode(raw) as List<dynamic>)
+          .map((e) => e.toString())
+          .toSet();
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> setGroupCollapsed(
+    String namespace,
+    String groupName,
+    bool collapsed,
+  ) async {
+    final set = await getCollapsedGroups(namespace);
+    if (collapsed) {
+      set.add(groupName);
+    } else {
+      set.remove(groupName);
+    }
+    await setSetting('collapsed_groups_$namespace', jsonEncode(set.toList()));
+  }
+
   // --- App Logs ---
   Future<void> insertLog(String level, String tag, String message) async {
     final database = await db;

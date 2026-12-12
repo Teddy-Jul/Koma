@@ -16,3 +16,7 @@ CHANGES.md
 Work.md
 LOCAL_SETUP.md
 logs/
+mobile/android/app/google-services.json
+*firebase-adminsdk*.json
+.env
+.env.*

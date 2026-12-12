@@ -288,7 +288,7 @@ pub async fn sync_subscriptions(
 fn extract_latest_chapter_number(html: &str) -> Option<f64> {
     let doc = Html::parse_document(html);
     let sel = Selector::parse(
-        "a[href*='chapter'], a[href*='/ch-'], a[href*='-chapter-']",
+        "a[href*='chapter'], a[href*='/ch-'], a[href*='-chapter-'], a[href*='episode_no='], a[href*='/episode']",
     )
     .ok()?;
     let mut max_ch: Option<f64> = None;
@@ -350,7 +350,7 @@ fn extract_first_number(raw: &str) -> Option<f64> {
 
 fn extract_chapter_from_href(href: &str) -> Option<f64> {
     let lower = href.to_lowercase();
-    for marker in ["chapter-", "chapter/", "ch-", "ch/"] {
+    for marker in ["episode_no=", "chapter-", "chapter/", "ch-", "ch/", "episode-", "episode/"] {
         if let Some(pos) = lower.find(marker) {
             let tail = &href[pos + marker.len()..];
             let mut digits = String::new();

@@ -1073,6 +1073,16 @@ class CustomSiteSource extends MangaSource {
         if (!_isSameHostOrRelative(href) || _isNavOrAd(a)) continue;
         final chId = _chapterPath(href);
         if (chId.isEmpty) continue;
+        // Skip chapter links belonging to a different comic (e.g. recommendation cards)
+        final chMarkerIdx = chId.indexOf('/chapter/');
+        if (langOverride == null && chMarkerIdx > 0 && clean.isNotEmpty) {
+          final prefix = chId.substring(0, chMarkerIdx);
+          if (prefix != clean &&
+              !prefix.endsWith('/$clean') &&
+              !clean.endsWith('/$prefix')) {
+            continue;
+          }
+        }
         final epNoMatch =
             RegExp(r'[?&]episode_no=(\d+)', caseSensitive: false)
                 .firstMatch(chId);
@@ -1322,6 +1332,62 @@ class CustomSiteSource extends MangaSource {
     }
 
     sortChapters();
+
+    // One-shot support: if no chapter list was found, check for a "Read Now" CTA
+    // link or direct manga panel images on the comic detail page itself.
+    if (chapters.isEmpty) {
+      final readCtaRe = RegExp(
+        r'^(?:read(?:\s+now|\s+online|\s+manga|\s+comic|\s+chapter)?|start\s+reading|baca(?:\s+sekarang)?)$',
+        caseSensitive: false,
+      );
+      final detailPath =
+          loadedDetailUrl != null ? _chapterPath(loadedDetailUrl) : clean;
+      for (final a in doc.querySelectorAll('a[href]')) {
+        if (_isNavOrAd(a)) continue;
+        final href = (a.attributes['href'] ?? '').trim();
+        if (!_isSameHostOrRelative(href)) continue;
+        final label =
+            a.text.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+        if (!readCtaRe.hasMatch(label)) continue;
+        final targetPath = _chapterPath(href);
+        if (targetPath.isEmpty || targetPath == detailPath) continue;
+        chapters.add(
+          ChapterSummary(
+            id: targetPath,
+            number: '1',
+            title: 'Oneshot',
+            lang: config.langs.isNotEmpty ? config.langs.first : null,
+          ),
+        );
+        break;
+      }
+    }
+
+    if (chapters.isEmpty) {
+      final oneshotId =
+          loadedDetailUrl != null ? _chapterPath(loadedDetailUrl) : clean;
+      if (oneshotId.isNotEmpty) {
+        final pageSel = config.selectors['pageImage'] ??
+            '#readerarea img, .reading-content img, #Baca_Komik img, #chimg-auh img, #_imageList img, .viewer_img img, main img, article img';
+        var directPanels = _extractPageImgs(doc.querySelectorAll(pageSel));
+        if (directPanels.isEmpty) {
+          directPanels = _extractPageImgs(doc.querySelectorAll('body img'));
+        }
+        directPanels = directPanels
+            .where((u) => !u.toLowerCase().contains('cover'))
+            .toList();
+        if (directPanels.length >= 2) {
+          chapters.add(
+            ChapterSummary(
+              id: oneshotId,
+              number: '1',
+              title: 'Oneshot (${directPanels.length} pages)',
+              lang: config.langs.isNotEmpty ? config.langs.first : null,
+            ),
+          );
+        }
+      }
+    }
 
     final detailTypeText = doc
             .querySelector(
@@ -1600,15 +1666,27 @@ class CustomSiteSource extends MangaSource {
       }
     }
 
-    // Fallback 3: WebView JS-rendered DOM fallback if no real panels found
-    if (pages.isEmpty && WebViewFetcher.instance.isSupported) {
-      final rendered =
-          await WebViewFetcher.instance.fetchRenderedHtml(loadedUrl);
+    // Fallback 3: WebView JS-rendered DOM fallback if no or truncated panels found
+    // (e.g. SSR pages that only pre-render the first 3 panels).
+    if (pages.length <= 4 && WebViewFetcher.instance.isSupported) {
+      final rendered = await WebViewFetcher.instance.fetchRenderedHtml(
+        loadedUrl,
+        timeout: const Duration(seconds: 12),
+        maxContentWait: const Duration(seconds: 8),
+        waitForImages: true,
+        priority: true,
+      );
       if (rendered != null) {
         final wvDoc = html_parser.parse(rendered);
-        pages = _extractPageImgs(wvDoc.querySelectorAll(pageSelector));
-        if (pages.isEmpty) {
-          pages = _extractPageImgs(wvDoc.querySelectorAll('body img'));
+        var wvPages = _extractPageImgs(wvDoc.querySelectorAll(pageSelector));
+        if (wvPages.length <= 4) {
+          final bodyPages = _extractPageImgs(wvDoc.querySelectorAll('body img'));
+          if (bodyPages.length > wvPages.length) {
+            wvPages = bodyPages;
+          }
+        }
+        if (wvPages.length > pages.length) {
+          pages = wvPages;
         }
       }
     }
