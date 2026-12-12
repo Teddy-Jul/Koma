@@ -452,6 +452,7 @@ async fn main() {
         .route("/api/chapter/:source/:chapter_id", get(get_chapter_pages))
         .route("/api/proxy/image", get(proxy::proxy_image))
         .route("/api/subscriptions/sync", post(notifications::sync_subscriptions))
+        .route("/api/subscriptions/status", get(notifications::subscription_status))
         .route(
             "/api/cron/check-updates",
             get(notifications::cron_check_updates).post(notifications::cron_check_updates),

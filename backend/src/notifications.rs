@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use axum::{
     extract::{Query, State},
@@ -47,9 +46,26 @@ pub struct CronQuery {
 }
 
 #[derive(Serialize)]
+pub struct CronItemResult {
+    pub title: String,
+    pub http_status: u16,
+    pub extracted_chapter: Option<f64>,
+    pub last_chapter: f64,
+    pub notified: bool,
+}
+
+#[derive(Serialize)]
 pub struct CronCheckResponse {
     pub checked: usize,
     pub notified: usize,
+    pub details: Vec<CronItemResult>,
+}
+
+#[derive(Serialize)]
+pub struct SubscriptionStatusResponse {
+    pub devices: usize,
+    pub total_items: usize,
+    pub turso_configured: bool,
 }
 
 #[derive(Default)]
@@ -387,6 +403,28 @@ async fn send_push_notification(
     req.send().await.map(|r| r.status().is_success()).unwrap_or(false)
 }
 
+pub async fn subscription_status(State(state): State<AppState>) -> Json<SubscriptionStatusResponse> {
+    let snapshot = state.subscriptions.snapshot(&state.client).await;
+    let devices = snapshot.len();
+    let total_items = snapshot.iter().map(|d| d.items.len()).sum();
+    Json(SubscriptionStatusResponse {
+        devices,
+        total_items,
+        turso_configured: turso_config().is_some(),
+    })
+}
+
+fn extract_first_source_url(html: &str, base_url: &str) -> Option<String> {
+    let doc = Html::parse_document(html);
+    let sel = Selector::parse("a[href*='/source/']").ok()?;
+    let href = doc.select(&sel).next()?.value().attr("href")?.trim();
+    if href.starts_with("http://") || href.starts_with("https://") {
+        return Some(href.to_string());
+    }
+    let base = url::Url::parse(base_url).ok()?;
+    base.join(href).ok().map(|u| u.to_string())
+}
+
 pub async fn cron_check_updates(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -409,6 +447,7 @@ pub async fn cron_check_updates(
     let snapshot = state.subscriptions.snapshot(&state.client).await;
     let mut checked = 0usize;
     let mut notified = 0usize;
+    let mut details = Vec::new();
 
     for dev in snapshot {
         for item in dev.items {
@@ -419,19 +458,60 @@ pub async fn cron_check_updates(
             let Ok(res) = state
                 .client
                 .get(&item.detail_url)
-                .header("User-Agent", "Mozilla/5.0")
+                .header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+                )
+                .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7")
                 .send()
                 .await
             else {
+                details.push(CronItemResult {
+                    title: item.title.clone(),
+                    http_status: 0,
+                    extracted_chapter: None,
+                    last_chapter: item.last_chapter_number,
+                    notified: false,
+                });
                 continue;
             };
+            let status_code = res.status().as_u16();
             if !res.status().is_success() {
+                details.push(CronItemResult {
+                    title: item.title.clone(),
+                    http_status: status_code,
+                    extracted_chapter: None,
+                    last_chapter: item.last_chapter_number,
+                    notified: false,
+                });
                 continue;
             }
             let Ok(html) = res.text().await else {
                 continue;
             };
-            if let Some(latest) = extract_latest_chapter_number(&html) {
+            let mut extracted = extract_latest_chapter_number(&html);
+            if extracted.is_none() {
+                if let Some(src_url) = extract_first_source_url(&html, &item.detail_url) {
+                    if validate_external_url(&src_url).is_ok() {
+                        if let Ok(r2) = state
+                            .client
+                            .get(&src_url)
+                            .header("User-Agent", "Mozilla/5.0")
+                            .send()
+                            .await
+                        {
+                            if r2.status().is_success() {
+                                if let Ok(h2) = r2.text().await {
+                                    extracted = extract_latest_chapter_number(&h2);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let mut did_notify = false;
+            if let Some(latest) = extracted {
                 if latest > item.last_chapter_number {
                     state
                         .subscriptions
@@ -441,11 +521,27 @@ pub async fn cron_check_updates(
                         .await
                     {
                         notified += 1;
+                        did_notify = true;
                     }
                 }
             }
+            println!(
+                "[CRON] title={} status={} extracted={:?} last={} notified={}",
+                item.title, status_code, extracted, item.last_chapter_number, did_notify
+            );
+            details.push(CronItemResult {
+                title: item.title,
+                http_status: status_code,
+                extracted_chapter: extracted,
+                last_chapter: item.last_chapter_number,
+                notified: did_notify,
+            });
         }
     }
 
-    Ok(Json(CronCheckResponse { checked, notified }))
+    Ok(Json(CronCheckResponse {
+        checked,
+        notified,
+        details,
+    }))
 }
