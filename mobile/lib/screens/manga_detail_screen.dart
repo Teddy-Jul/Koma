@@ -494,9 +494,24 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
                       children: [
                         Text(_error!, textAlign: TextAlign.center),
                         const SizedBox(height: 12),
-                        FilledButton(
-                          onPressed: () => _load(forceRefresh: true),
-                          child: const Text('Retry'),
+                        Wrap(
+                          spacing: 10,
+                          runSpacing: 8,
+                          alignment: WrapAlignment.center,
+                          children: [
+                            FilledButton(
+                              onPressed: () => _load(forceRefresh: true),
+                              child: const Text('Retry'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () async {
+                                await _openInWebView();
+                                if (mounted) _load(forceRefresh: true);
+                              },
+                              icon: const Icon(Icons.public),
+                              label: const Text('Open in WebView'),
+                            ),
+                          ],
                         ),
                         if (_alternatives.isNotEmpty) ...[
                           const SizedBox(height: 16),

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../engine/manga_source.dart';
+import '../engine/webview_fetcher.dart';
 import '../models/manga.dart';
 import '../services/api_client.dart';
 import '../services/local_db.dart';
@@ -208,7 +209,32 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
                   if (cp.pages.isNotEmpty) {
                     singleIssueLabel = '${cp.pages.length} pages';
                   }
-                } catch (_) {}
+                } on CloudflareChallengeException catch (ce) {
+          qIdx = queue.length;
+          if (mounted && gen == _enrichGen) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(ce.message),
+                action: SnackBarAction(
+                  label: 'Open in WebView',
+                  onPressed: () async {
+                    await Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => WebViewScreen(
+                          url: widget.source.baseUrl,
+                          title: widget.source.name,
+                        ),
+                      ),
+                    );
+                    ApiClient.instance.clearCacheForSource(widget.source.id);
+                    _load(forceRefresh: true);
+                  },
+                ),
+              ),
+            );
+          }
+          return;
+        } catch (_) {}
               }
               singleIssueLabel ??= 'Single Issue';
             }
@@ -233,6 +259,31 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
               ];
             });
           }
+        } on CloudflareChallengeException catch (ce) {
+          qIdx = queue.length;
+          if (mounted && gen == _enrichGen) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(ce.message),
+                action: SnackBarAction(
+                  label: 'Open in WebView',
+                  onPressed: () async {
+                    await Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => WebViewScreen(
+                          url: widget.source.baseUrl,
+                          title: widget.source.name,
+                        ),
+                      ),
+                    );
+                    ApiClient.instance.clearCacheForSource(widget.source.id);
+                    _load(forceRefresh: true);
+                  },
+                ),
+              ),
+            );
+          }
+          return;
         } catch (_) {}
       }
     }
@@ -262,12 +313,13 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
                 source.activeType != _filter.typeFilter)) {
           final prevSort = source.activeSort;
           final prevType = source.activeType;
+          final hadServerType = source.hasServerType(prevType);
           source.activeSort = _filter.sortBy;
           source.activeType = _filter.typeFilter;
           if (source.hasServerSort(_filter.sortBy) ||
               source.hasServerSort(prevSort) ||
               source.hasServerType(_filter.typeFilter) ||
-              source.hasServerType(prevType)) {
+              hadServerType) {
             _load(forceRefresh: true);
             return;
           }
@@ -288,8 +340,9 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
     final source = SourceRegistry.instance.get(widget.source.id);
     if (source != null) {
       final prevType = source.activeType;
+      final hadServerType = source.hasServerType(prevType);
       source.activeType = type;
-      if (source.hasServerType(type) || source.hasServerType(prevType)) {
+      if (source.hasServerType(type) || hadServerType) {
         _load(forceRefresh: true);
         return;
       }

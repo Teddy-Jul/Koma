@@ -32,6 +32,22 @@ class SourceCatalogService {
       url.trim().contains('://') ? url.trim() : 'https://${url.trim()}',
     );
     final host = uri.host.replaceFirst(RegExp(r'^www\.'), '').toLowerCase();
+    final duplicate = SourceRegistry.instance
+        .listInfos()
+        .cast<SourceStatusInfo?>()
+        .firstWhere(
+          (info) {
+            if (info == null) return false;
+            final existingHost = (Uri.tryParse(info.baseUrl)?.host ?? '')
+                .replaceFirst(RegExp(r'^www\.'), '')
+                .toLowerCase();
+            return existingHost == host;
+          },
+          orElse: () => null,
+        );
+    if (duplicate != null) {
+      throw Exception('Source "${duplicate.name}" ($host) is already added.');
+    }
     final id = host.replaceAll(RegExp(r'[^a-z0-9]+'), '-');
     final displayName =
         (name != null && name.trim().isNotEmpty) ? name.trim() : host;

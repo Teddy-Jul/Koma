@@ -323,7 +323,7 @@ extension _CustomSourceParsers on CustomSiteSource {
           card.attributes['href'] ?? card.querySelector(linkSel)?.attributes['href'];
       if (href != null &&
           RegExp(
-            r'/(?:category|categories|genre|genres|tag|tags)/',
+            r'/(?:category|categories|genre|genres|tag|tags|katalog-komik|daftar-komik|pustaka|about|contact|privacy|terms|dmca|faq|login|register)/|/content/?$',
             caseSensitive: false,
           ).hasMatch(href)) {
         continue;
@@ -371,6 +371,41 @@ extension _CustomSourceParsers on CustomSiteSource {
         'sign in',
         'search',
         'logo',
+        'katalog',
+        'katalog komik',
+        'daftar',
+        'daftar komik',
+        'content',
+        'contents',
+        'pustaka',
+        'archive',
+        'library',
+        'bookmarks',
+        'bookmark',
+        'history',
+        'latest',
+        'updates',
+        'categories',
+        'category',
+        'tags',
+        'tag',
+        'all',
+        'more',
+        'next',
+        'prev',
+        'previous',
+        'random',
+        'about',
+        'contact',
+        'privacy',
+        'terms',
+        'dmca',
+        'faq',
+        'rss',
+        'discord',
+        'telegram',
+        'donate',
+        'komik',
       };
       var title = '';
       for (final el in card.querySelectorAll(titleSel)) {
@@ -1164,9 +1199,9 @@ extension _CustomSourceParsers on CustomSiteSource {
         }
       }
     }
-    if (_discoveredTypeUrls.isEmpty) {
+    if (_discoveredTypeUrls.length < 3) {
       for (final a in doc.querySelectorAll(
-        'a[href*="type="], a[href*="format="], a[href*="/type/"], a[href*="/latest/"]',
+        'a[href*="type="], a[href*="tipe="], a[href*="format="], a[href*="/type/"], a[href*="/tipe/"], a[href*="/latest/"], a[href*="/manga/"], a[href*="/manhwa/"], a[href*="/manhua/"]',
       )) {
         final href = (a.attributes['href'] ?? '').trim();
         if (href.isEmpty || !_isSameHostOrRelative(href)) continue;
@@ -1180,13 +1215,19 @@ extension _CustomSourceParsers on CustomSiteSource {
         final textLower = a.text.toString().trim().toLowerCase();
         final pathLower = pathWithQuery.toLowerCase();
         if (textLower == 'manga' ||
-            RegExp(r'(?:type|format|/)=?(?:manga)(?:&|$|/)').hasMatch(pathLower)) {
+            textLower == 'komik manga' ||
+            RegExp(r'(?:type|tipe|format)=manga(?:&|$)').hasMatch(pathLower) ||
+            RegExp(r'(?:^|/)(?:type|tipe|format)/manga/?$').hasMatch(pathLower)) {
           _discoveredTypeUrls.putIfAbsent('Manga', () => pathWithQuery);
         } else if (textLower == 'manhwa' ||
-            RegExp(r'(?:type|format|/)=?(?:manhwa)(?:&|$|/)').hasMatch(pathLower)) {
+            textLower == 'komik manhwa' ||
+            RegExp(r'(?:type|tipe|format)=manhwa(?:&|$)').hasMatch(pathLower) ||
+            RegExp(r'(?:^|/)(?:type|tipe|format)/manhwa/?$').hasMatch(pathLower)) {
           _discoveredTypeUrls.putIfAbsent('Manhwa', () => pathWithQuery);
         } else if (textLower == 'manhua' ||
-            RegExp(r'(?:type|format|/)=?(?:manhua)(?:&|$|/)').hasMatch(pathLower)) {
+            textLower == 'komik manhua' ||
+            RegExp(r'(?:type|tipe|format)=manhua(?:&|$)').hasMatch(pathLower) ||
+            RegExp(r'(?:^|/)(?:type|tipe|format)/manhua/?$').hasMatch(pathLower)) {
           _discoveredTypeUrls.putIfAbsent('Manhua', () => pathWithQuery);
         }
       }

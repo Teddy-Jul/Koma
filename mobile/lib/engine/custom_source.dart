@@ -491,7 +491,7 @@ class CustomSiteSource extends MangaSource {
 
   @override
   bool hasServerType(String type) {
-    if (type == 'All') return activeType != 'All';
+    if (type == 'All') return false;
     if (_discoveredTypeUrls.containsKey(type)) return true;
     if (config.preset == SitePreset.restApi || _isV1ListApi) {
       return true;

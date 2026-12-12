@@ -211,10 +211,24 @@ class WebViewFetcher {
       const challengeCheckJs = r'''
         (function(){
           const t = (document.title || '').toLowerCase();
-          const hasCf = !!document.querySelector(
-            '#challenge-form, #challenge-stage, .cf-turnstile, iframe[src*="challenges.cloudflare.com"], script[src*="challenges.cloudflare.com"]'
+          const hasHardInterstitial = t.includes('just a moment') ||
+            t.includes('attention required') ||
+            !!document.querySelector('#challenge-form, #challenge-stage');
+          const contentImgs = Array.from(document.querySelectorAll('img')).filter(el => {
+            if (el.closest('nav, header, footer')) return false;
+            const s = (el.getAttribute('src') || el.getAttribute('data-src') || '').toLowerCase();
+            return s && !s.includes('icon') && !s.includes('logo') && !s.includes('avatar') && !s.endsWith('.svg');
+          }).length;
+          const hasReaderContent = !!document.querySelector(
+            '#readerarea, .reading-content, .chapter-list, .wp-manga-chapter, a[href*="chapter"]'
           );
-          if (t.includes('just a moment') || t.includes('attention required') || hasCf) return 1;
+          if (!hasHardInterstitial && (contentImgs >= 3 || hasReaderContent)) {
+            return 0;
+          }
+          const hasCfWidget = !!document.querySelector(
+            '#challenge-form, #challenge-stage, .cf-turnstile, iframe[src*="challenges.cloudflare.com"]'
+          );
+          if (hasHardInterstitial || hasCfWidget) return 1;
           const bodyText = (document.body ? document.body.innerText : '').toLowerCase();
           const hasAgeInput = !!document.querySelector(
             'input[name*="year" i], input[name*="birth" i], select[name*="year" i], input[type="number"], input[type="date"], input[placeholder*="YYYY" i], input[placeholder*="YY" i], input[placeholder*="DD" i], input[placeholder*="MM" i], #age-gate, .age-gate, .age-verification'
