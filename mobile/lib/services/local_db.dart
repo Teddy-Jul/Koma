@@ -592,6 +592,7 @@ class LocalDb {
     'backup_folder_uri',
     'backup_folder_name',
     'last_backup_at',
+    'backup_encryption_password',
   };
 
   /// Exports library, history, read chapters, custom sources, and settings.
@@ -679,13 +680,13 @@ class LocalDb {
         'manga_id',
         'source_id',
         'source_name',
-        'manga_title',
+        'title',
         'cover_url',
         'chapter_id',
         'chapter_number',
-        'updated_at',
+        'read_at',
       },
-      requiredStrings: ['manga_id', 'source_id', 'chapter_id'],
+      requiredStrings: ['manga_id', 'source_id', 'title', 'chapter_id'],
     );
     final readChapters = pickRows(
       'read_chapters',

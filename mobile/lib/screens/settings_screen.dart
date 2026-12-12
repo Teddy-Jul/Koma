@@ -22,10 +22,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   BackupFolderInfo _folderInfo = const BackupFolderInfo();
   int _intervalHours = 0;
   DateTime? _lastBackupAt;
+  bool _hasBackupPassword = false;
   bool _backupBusy = false;
   final TextEditingController _backendUrlCtrl = TextEditingController();
   final TextEditingController _notifyUrlCtrl = TextEditingController();
   bool _syncBusy = false;
+  bool _blockedCheck12h = false;
 
   @override
   void initState() {
@@ -50,6 +52,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final hideNsfw = await LocalDb.instance.getSetting('hide_nsfw', 'false');
     final backendUrl = await LocalDb.instance.getSetting('backend_url', '');
     final notifyUrl = await LocalDb.instance.getSetting('notify_url', '');
+    final blockedCheck12h =
+        await LocalDb.instance.getSetting('workmanager_403_enabled', 'false');
     final parsedLangs = savedLangs
         .split(',')
         .map((s) => s.trim().toLowerCase())
@@ -62,6 +66,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _langs = parsedLangs.isNotEmpty ? parsedLangs : ['id', 'en'];
       _readerMode = mode == 'paged' ? 'paged' : 'vertical';
       _hideNsfw = hideNsfw == 'true';
+      _blockedCheck12h = blockedCheck12h == 'true';
     });
   }
 
@@ -98,11 +103,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final folder = await BackupService.instance.getFolderInfo();
     final interval = await BackupService.instance.getIntervalHours();
     final last = await BackupService.instance.getLastBackupAt();
+    final hasPwd = await BackupService.instance.hasBackupPassword();
     if (!mounted) return;
     setState(() {
       _folderInfo = folder;
       _intervalHours = interval;
       _lastBackupAt = last;
+      _hasBackupPassword = hasPwd;
     });
   }
 
@@ -155,14 +162,58 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<String?> _promptBackupPasswordDialog({
+    required String title,
+    required String helperText,
+    required String confirmLabel,
+  }) {
+    return showDialog<String>(
+      context: context,
+      builder: (_) => _BackupPasswordDialog(
+        title: title,
+        helperText: helperText,
+        confirmLabel: confirmLabel,
+      ),
+    );
+  }
+
+  Future<void> _configureBackupPassword() async {
+    final pwd = await _promptBackupPasswordDialog(
+      title: _hasBackupPassword
+          ? 'Change Backup Password'
+          : 'Set Backup Password',
+      helperText:
+          'Backups are encrypted with AES-256-GCM. Remember this password to restore on another device.',
+      confirmLabel: 'Save',
+    );
+    if (pwd == null || pwd.isEmpty) return;
+    await BackupService.instance.setBackupPassword(pwd);
+    await _loadBackupSettings();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Backup encryption password saved')),
+      );
+    }
+  }
+
   Future<void> _runBackupNow() async {
+    if (!_hasBackupPassword) {
+      final pwd = await _promptBackupPasswordDialog(
+        title: 'Set Backup Password',
+        helperText:
+            'Backups are encrypted with AES-256-GCM so raw data is never exposed. Set a password to continue.',
+        confirmLabel: 'Encrypt & Backup',
+      );
+      if (pwd == null || pwd.isEmpty) return;
+      await BackupService.instance.setBackupPassword(pwd);
+    }
     setState(() => _backupBusy = true);
     try {
       final fileName = await BackupService.instance.backupNow();
       await _loadBackupSettings();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Saved $fileName')),
+          SnackBar(content: Text('Saved encrypted $fileName')),
         );
       }
     } catch (e) {
@@ -179,7 +230,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _restoreBackup() async {
     setState(() => _backupBusy = true);
     try {
-      final counts = await BackupService.instance.restoreFromPicker();
+      final counts = await BackupService.instance.restoreFromPicker(
+        onPasswordRequired: () => _promptBackupPasswordDialog(
+          title: 'Decrypt Backup',
+          helperText: 'Enter the password used to encrypt this backup file.',
+          confirmLabel: 'Decrypt & Restore',
+        ),
+      );
       if (counts != null) {
         await _loadPreferences();
         ApiClient.instance.langsRevision.value++;
@@ -287,14 +344,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _buildBackendSyncSection() {
+    final fcmReady = (NotificationService.instance.fcmToken ?? '').isNotEmpty;
     return _buildSectionCard(
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Row(
+              children: [
+                Icon(
+                  fcmReady ? Icons.notifications_active : Icons.notifications_off,
+                  size: 16,
+                  color: fcmReady ? Colors.tealAccent : Colors.orangeAccent,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  fcmReady
+                      ? 'FCM Direct Push: Active'
+                      : 'FCM Direct Push: Not initialized',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: fcmReady ? Colors.tealAccent : Colors.orangeAccent,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
             const Text(
-              'Sync all Library bookmarks (grouped or ungrouped) so your Render backend can send push notifications when new chapters release.',
+              'Sync all Library bookmarks (grouped or ungrouped) so your Render backend sends direct Koma push notifications when new chapters release.',
               style: TextStyle(fontSize: 12, color: Colors.white70),
             ),
             const SizedBox(height: 10),
@@ -302,7 +381,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               controller: _backendUrlCtrl,
               decoration: const InputDecoration(
                 labelText: 'Backend URL (Render)',
-                hintText: 'https://koma-backend.onrender.com',
+                hintText: 'https://koma-o19g.onrender.com',
                 isDense: true,
                 border: OutlineInputBorder(),
               ),
@@ -311,7 +390,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             TextField(
               controller: _notifyUrlCtrl,
               decoration: const InputDecoration(
-                labelText: 'Notification URL (ntfy.sh or webhook)',
+                labelText: 'Fallback Notification URL (Optional)',
                 hintText: 'https://ntfy.sh/koma-yourname',
                 isDense: true,
                 border: OutlineInputBorder(),
@@ -349,7 +428,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             SnackBar(
                               content: Text(
                                 count == null
-                                    ? 'Saved (enter both URLs to enable sync).'
+                                    ? 'Saved (enter Backend URL to enable sync).'
                                     : 'Synced $count bookmark(s) to server!',
                               ),
                             ),
@@ -364,6 +443,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         }
                       },
               ),
+            ),
+            const Divider(height: 22),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                'Check 403-Blocked Sites (Every 12h)',
+                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+              ),
+              subtitle: const Text(
+                'Run a lightweight 12-hour check on-device only for bookmarks blocked (403) on the server',
+                style: TextStyle(fontSize: 12),
+              ),
+              value: _blockedCheck12h,
+              onChanged: (v) async {
+                setState(() => _blockedCheck12h = v);
+                await NotificationService.instance.setBlockedCheckEnabled(v);
+              },
             ),
           ],
         ),
@@ -431,6 +527,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onPressed: _backupBusy ? null : _pickBackupFolder,
                   icon: const Icon(Icons.folder_open, size: 18),
                   label: const Text('Pick Folder'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Backup Encryption',
+                        style: TextStyle(fontSize: 12, color: Colors.grey),
+                      ),
+                      Text(
+                        _hasBackupPassword
+                            ? 'AES-256-GCM (Password set)'
+                            : 'Password not set',
+                        style: const TextStyle(fontWeight: FontWeight.w500),
+                      ),
+                    ],
+                  ),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _backupBusy ? null : _configureBackupPassword,
+                  icon: const Icon(Icons.lock_outline, size: 18),
+                  label: Text(_hasBackupPassword ? 'Change' : 'Set Password'),
                 ),
               ],
             ),
@@ -741,6 +864,79 @@ class _AppLogsScreenState extends State<_AppLogsScreen> {
             }),
         ],
       ),
+    );
+  }
+}
+
+class _BackupPasswordDialog extends StatefulWidget {
+  final String title;
+  final String helperText;
+  final String confirmLabel;
+
+  const _BackupPasswordDialog({
+    required this.title,
+    required this.helperText,
+    required this.confirmLabel,
+  });
+
+  @override
+  State<_BackupPasswordDialog> createState() => _BackupPasswordDialogState();
+}
+
+class _BackupPasswordDialogState extends State<_BackupPasswordDialog> {
+  final TextEditingController _ctrl = TextEditingController();
+  bool _obscure = true;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.title),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            widget.helperText,
+            style: TextStyle(fontSize: 12, color: Colors.grey[400]),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _ctrl,
+            obscureText: _obscure,
+            autofocus: true,
+            decoration: InputDecoration(
+              labelText: 'Backup Password',
+              border: const OutlineInputBorder(),
+              suffixIcon: IconButton(
+                icon: Icon(
+                  _obscure ? Icons.visibility : Icons.visibility_off,
+                ),
+                onPressed: () => setState(() => _obscure = !_obscure),
+              ),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () {
+            final val = _ctrl.text.trim();
+            if (val.isEmpty) return;
+            Navigator.pop(context, val);
+          },
+          child: Text(widget.confirmLabel),
+        ),
+      ],
     );
   }
 }

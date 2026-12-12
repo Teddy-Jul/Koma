@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -5,6 +6,7 @@ import 'package:komik_reader/engine/compare.dart';
 import 'package:komik_reader/engine/security.dart';
 import 'package:komik_reader/models/manga.dart';
 import 'package:komik_reader/services/app_logger.dart';
+import 'package:komik_reader/services/backup_service.dart';
 
 void main() {
   test('mergeAndCompare picks the source with more chapters', () {
@@ -253,5 +255,43 @@ void main() {
     final ordered = orderByRecencyWithFallback([dOld, noDate, dNew]);
     expect(ordered.first.id, '2');
     expect(ordered.any((m) => m.id == '3'), isTrue);
+  });
+
+  test('BackupCrypto encrypts payload without plaintext exposure and decrypts', () async {
+    final payload = {
+      'version': 1,
+      'bookmarks': [
+        {'title': 'Secret Test Manga', 'source_id': 'src_1', 'manga_id': 'm1'},
+      ],
+    };
+    final encrypted = await BackupCrypto.encryptPayload(payload, 'my-strong-pass');
+    expect(encrypted.contains('Secret Test Manga'), isFalse);
+
+    final envelope = Map<String, dynamic>.from(jsonDecode(encrypted) as Map);
+    expect(BackupCrypto.isEncryptedEnvelope(envelope), isTrue);
+    expect(envelope['cipher'], 'AES-256-GCM');
+
+    final decrypted = await BackupCrypto.decryptEnvelope(envelope, 'my-strong-pass');
+    expect((decrypted['bookmarks'] as List).first['title'], 'Secret Test Manga');
+  });
+
+  test('BackupCrypto rejects wrong password and tampered ciphertext', () async {
+    final payload = {'version': 1, 'bookmarks': []};
+    final encrypted = await BackupCrypto.encryptPayload(payload, 'pass-123');
+    final envelope = Map<String, dynamic>.from(jsonDecode(encrypted) as Map);
+
+    await expectLater(
+      () => BackupCrypto.decryptEnvelope(envelope, 'wrong-pass'),
+      throwsFormatException,
+    );
+
+    final rawBytes = base64Decode(envelope['data'] as String);
+    rawBytes[0] = rawBytes[0] ^ 0xFF;
+    envelope['data'] = base64Encode(rawBytes);
+
+    await expectLater(
+      () => BackupCrypto.decryptEnvelope(envelope, 'pass-123'),
+      throwsFormatException,
+    );
   });
 }

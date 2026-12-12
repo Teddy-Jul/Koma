@@ -1,10 +1,141 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
+import 'package:cryptography/cryptography.dart';
 import 'package:flutter/services.dart';
 
 import 'app_logger.dart';
 import 'local_db.dart';
+
+class BackupCrypto {
+  BackupCrypto._();
+
+  static const String encryptedFormat = 'koma-encrypted-v1';
+  static const int pbkdf2Iterations = 100000;
+  static const int _saltLength = 16;
+  static const int _nonceLength = 12;
+  static const int _macLength = 16;
+
+  static final AesGcm _aesGcm = AesGcm.with256bits();
+  static final Pbkdf2 _pbkdf2 = Pbkdf2(
+    macAlgorithm: Hmac.sha256(),
+    iterations: pbkdf2Iterations,
+    bits: 256,
+  );
+
+  static bool isEncryptedEnvelope(Map<String, dynamic> decoded) {
+    return decoded['format'] == encryptedFormat;
+  }
+
+  static Future<SecretKey> _deriveKey(
+    String password,
+    List<int> salt,
+    int iterations,
+  ) {
+    final kdf = iterations == pbkdf2Iterations
+        ? _pbkdf2
+        : Pbkdf2(
+            macAlgorithm: Hmac.sha256(),
+            iterations: iterations,
+            bits: 256,
+          );
+    return kdf.deriveKey(
+      secretKey: SecretKey(utf8.encode(password)),
+      nonce: salt,
+    );
+  }
+
+  static List<int> _randomBytes(int length) {
+    final rng = Random.secure();
+    return List<int>.generate(length, (_) => rng.nextInt(256));
+  }
+
+  static Future<String> encryptPayload(
+    Map<String, dynamic> payload,
+    String password,
+  ) async {
+    if (password.isEmpty) {
+      throw ArgumentError('Backup password cannot be empty');
+    }
+    final plainBytes = utf8.encode(jsonEncode(payload));
+    final salt = _randomBytes(_saltLength);
+    final iv = _randomBytes(_nonceLength);
+    final key = await _deriveKey(password, salt, pbkdf2Iterations);
+    final secretBox = await _aesGcm.encrypt(
+      plainBytes,
+      secretKey: key,
+      nonce: iv,
+    );
+    final combined = <int>[...secretBox.cipherText, ...secretBox.mac.bytes];
+    final envelope = <String, dynamic>{
+      'format': encryptedFormat,
+      'kdf': 'PBKDF2WithHmacSHA256',
+      'iterations': pbkdf2Iterations,
+      'cipher': 'AES-256-GCM',
+      'salt': base64Encode(salt),
+      'iv': base64Encode(iv),
+      'data': base64Encode(combined),
+    };
+    return jsonEncode(envelope);
+  }
+
+  static Future<Map<String, dynamic>> decryptEnvelope(
+    Map<String, dynamic> envelope,
+    String password,
+  ) async {
+    if (password.isEmpty) {
+      throw const FormatException('Backup password is required');
+    }
+    if (!isEncryptedEnvelope(envelope)) {
+      throw const FormatException('Unsupported encrypted backup format');
+    }
+    final iterations = (envelope['iterations'] as num?)?.toInt() ?? pbkdf2Iterations;
+    if (iterations < 1000 || iterations > 1000000) {
+      throw const FormatException('Invalid backup key derivation parameters');
+    }
+
+    final saltB64 = envelope['salt']?.toString() ?? '';
+    final ivB64 = envelope['iv']?.toString() ?? '';
+    final dataB64 = envelope['data']?.toString() ?? '';
+    if (saltB64.isEmpty || ivB64.isEmpty || dataB64.isEmpty) {
+      throw const FormatException('Corrupted encrypted backup envelope');
+    }
+
+    final List<int> salt;
+    final List<int> iv;
+    final List<int> combined;
+    try {
+      salt = base64Decode(saltB64);
+      iv = base64Decode(ivB64);
+      combined = base64Decode(dataB64);
+    } catch (_) {
+      throw const FormatException('Corrupted encrypted backup encoding');
+    }
+
+    if (iv.length != _nonceLength || combined.length <= _macLength) {
+      throw const FormatException('Corrupted encrypted backup payload');
+    }
+
+    final cipherText = combined.sublist(0, combined.length - _macLength);
+    final macBytes = combined.sublist(combined.length - _macLength);
+    final key = await _deriveKey(password, salt, iterations);
+
+    try {
+      final clearBytes = await _aesGcm.decrypt(
+        SecretBox(cipherText, nonce: iv, mac: Mac(macBytes)),
+        secretKey: key,
+      );
+      final decoded = jsonDecode(utf8.decode(clearBytes));
+      if (decoded is! Map) {
+        throw const FormatException('Invalid decrypted backup payload');
+      }
+      return Map<String, dynamic>.from(decoded);
+    } on SecretBoxAuthenticationError {
+      throw const FormatException('Wrong password or corrupted backup file');
+    }
+  }
+}
 
 class BackupFolderInfo {
   final String? uri;
@@ -24,6 +155,7 @@ class BackupService {
   static const String _keyFolderName = 'backup_folder_name';
   static const String _keyIntervalHours = 'auto_backup_interval_hours';
   static const String _keyLastBackupAt = 'last_backup_at';
+  static const String _keyBackupPassword = 'backup_encryption_password';
   static const int _maxKeepFiles = 5;
 
   static const List<int> intervalOptionsHours = [0, 6, 12, 24, 168];
@@ -52,6 +184,19 @@ class BackupService {
     return DateTime.fromMillisecondsSinceEpoch(ms);
   }
 
+  Future<String> getBackupPassword() async {
+    return LocalDb.instance.getSetting(_keyBackupPassword, '');
+  }
+
+  Future<bool> hasBackupPassword() async {
+    final pwd = await getBackupPassword();
+    return pwd.isNotEmpty;
+  }
+
+  Future<void> setBackupPassword(String password) async {
+    await LocalDb.instance.setSetting(_keyBackupPassword, password);
+  }
+
   Future<BackupFolderInfo?> pickFolder() async {
     if (!Platform.isAndroid) return null;
     try {
@@ -69,8 +214,8 @@ class BackupService {
     }
   }
 
-  /// Writes a JSON backup to the configured SAF folder and returns the filename.
-  Future<String> backupNow() async {
+  /// Writes an encrypted backup to the configured SAF folder and returns the filename.
+  Future<String> backupNow({String? password}) async {
     if (!Platform.isAndroid) {
       throw UnsupportedError('Folder backup is only supported on Android');
     }
@@ -79,8 +224,18 @@ class BackupService {
       throw StateError('No backup folder selected');
     }
 
+    final effectivePassword = (password != null && password.isNotEmpty)
+        ? password
+        : await getBackupPassword();
+    if (effectivePassword.isEmpty) {
+      throw StateError('Backup password not set');
+    }
+
     final payload = await LocalDb.instance.exportBackupData();
-    final jsonText = const JsonEncoder.withIndent('  ').convert(payload);
+    final encryptedContent = await BackupCrypto.encryptPayload(
+      payload,
+      effectivePassword,
+    );
     final now = DateTime.now();
     final stamp =
         '${now.year.toString().padLeft(4, '0')}'
@@ -93,7 +248,7 @@ class BackupService {
     final savedName = await _channel.invokeMethod<String>('writeBackup', {
       'treeUri': folder.uri,
       'fileName': fileName,
-      'content': jsonText,
+      'content': encryptedContent,
       'maxKeep': _maxKeepFiles,
     });
 
@@ -132,8 +287,10 @@ class BackupService {
     }
   }
 
-  /// Prompts the user to select a backup JSON file and restores it into SQLite.
-  Future<Map<String, int>?> restoreFromPicker() async {
+  /// Prompts the user to select a backup file (encrypted or legacy JSON) and restores it.
+  Future<Map<String, int>?> restoreFromPicker({
+    Future<String?> Function()? onPasswordRequired,
+  }) async {
     if (!Platform.isAndroid) return null;
     final raw = await _channel.invokeMethod<String>('pickBackupFile');
     if (raw == null || raw.trim().isEmpty) return null;
@@ -142,9 +299,28 @@ class BackupService {
     if (decoded is! Map) {
       throw const FormatException('Invalid backup file format');
     }
-    final counts = await LocalDb.instance.importBackupData(
-      Map<String, dynamic>.from(decoded),
-    );
+    var payload = Map<String, dynamic>.from(decoded);
+    if (BackupCrypto.isEncryptedEnvelope(payload)) {
+      final savedPassword = await getBackupPassword();
+      Map<String, dynamic>? decrypted;
+      if (savedPassword.isNotEmpty) {
+        try {
+          decrypted = await BackupCrypto.decryptEnvelope(payload, savedPassword);
+        } on FormatException {
+          decrypted = null;
+        }
+      }
+      if (decrypted == null) {
+        if (onPasswordRequired == null) {
+          throw const FormatException('Backup password is required to decrypt');
+        }
+        final entered = await onPasswordRequired();
+        if (entered == null || entered.isEmpty) return null;
+        decrypted = await BackupCrypto.decryptEnvelope(payload, entered);
+      }
+      payload = decrypted;
+    }
+    final counts = await LocalDb.instance.importBackupData(payload);
     AppLogger.instance.info(
       'Backup',
       'Restored backup (${counts['bookmarks']} bookmarks, ${counts['history']} history)',
