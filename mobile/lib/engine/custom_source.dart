@@ -2,7 +2,9 @@ import 'dart:convert';
 import 'package:html/parser.dart' as html_parser;
 
 import '../models/manga.dart';
+import '../services/app_logger.dart';
 import '../services/local_db.dart';
+import '../services/single_issue_service.dart';
 import 'compare.dart';
 import 'http_client.dart';
 import 'manga_source.dart';
@@ -11,6 +13,8 @@ import 'webview_fetcher.dart';
 
 part 'custom_source_parsers.dart';
 part 'custom_source_apis.dart';
+part 'custom_source_transport.dart';
+part 'custom_source_browse.dart';
 enum SitePreset { restApi, htmxArchive, mangaStream, madara, inertia, generic }
 
 class CustomSourceConfig {
@@ -511,346 +515,17 @@ class CustomSiteSource extends MangaSource {
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
-  Future<String> _fetchHtml(
-    String url, {
-    bool allowWebView = true,
-    bool useCachedCookieOnly = false,
-  }) async {
-    final uri = SecurityGuard.validateExternalUrl(url);
-    final cookie = useCachedCookieOnly
-        ? _cachedCookie
-        : await WebViewFetcher.instance.getCookiesForUrl(url);
-    if (cookie.isNotEmpty) _cachedCookie = cookie;
-    final headers = {
-      ...imageHeaders,
-      'Accept':
-          'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
-      if (cookie.isNotEmpty) 'Cookie': cookie,
-    };
-    var skipWebView = false;
-    try {
-      var res = await AppHttpClient.instance.client
-          .get(uri, headers: headers)
-          .timeout(_timeout);
-      if (res.statusCode == 403) {
-        res = await AppHttpClient.instance.client
-            .get(uri, headers: {...headers, 'User-Agent': _desktopUa})
-            .timeout(_timeout);
-      }
-      if (res.statusCode == 200) {
-        return utf8.decode(res.bodyBytes, allowMalformed: true);
-      }
-      if (res.statusCode == 404 || res.statusCode == 500) {
-        skipWebView = true;
-      }
-      if (allowWebView &&
-          (res.statusCode == 403 || res.statusCode == 503) &&
-          WebViewFetcher.instance.isSupported) {
-        final rendered = await WebViewFetcher.instance.fetchRenderedHtml(url);
-        if (rendered != null && rendered.isNotEmpty) return rendered;
-      }
-      throw Exception('${config.name} HTTP ${res.statusCode}');
-    } catch (e) {
-      if (!skipWebView && allowWebView && WebViewFetcher.instance.isSupported) {
-        final rendered = await WebViewFetcher.instance.fetchRenderedHtml(url);
-        if (rendered != null && rendered.isNotEmpty) return rendered;
-      }
-      rethrow;
-    }
-  }
-
-  String _normalizeUrl(String? url) {
-    if (url == null || url.isEmpty) return '';
-    final normalized = url.trim().replaceAll(' ', '%20');
-    if (normalized.startsWith('//')) return 'https:$normalized';
-    if (normalized.startsWith('/')) return '$_base$normalized';
-    return normalized;
-  }
-
-  Future<List<MangaSummary>> _mergeExtraContentCategories(
-    List<MangaSummary> baseCards,
-    String baseUrl,
-    String baseHtml,
-    int page,
-  ) async {
-    if (!baseHtml.contains('"contentRating"') &&
-        !baseHtml.contains('"category":"normal"')) {
-      return baseCards;
-    }
-    final hideNsfw =
-        await LocalDb.instance.getSetting('hide_nsfw', 'false') == 'true';
-    if (hideNsfw) return baseCards;
-
-    final baseUri = Uri.tryParse(baseUrl);
-    if (baseUri == null) return baseCards;
-
-    final merged = <MangaSummary>[...baseCards];
-    final seenIds = baseCards.map((m) => m.id).toSet();
-    for (final entry in const [
-      ('sensitive', 'Sensitive'),
-      ('nsfw', 'NSFW'),
-    ]) {
-      final cat = entry.$1;
-      final tag = entry.$2;
-      final params = Map<String, String>.from(baseUri.queryParameters);
-      params['category'] = cat;
-      if (page > 1) params['page'] = '$page';
-      final catUrl = baseUri.replace(queryParameters: params).toString();
-      try {
-        var html = await _fetchHtml(catUrl);
-        var cards = _parseCards(html);
-        if (cards.length <= 3 && WebViewFetcher.instance.isSupported) {
-          final rendered = await WebViewFetcher.instance.fetchRenderedHtml(
-            catUrl,
-          );
-          if (rendered != null) {
-            final wvCards = _parseCards(rendered);
-            if (wvCards.length > cards.length) cards = wvCards;
-          }
-        }
-        for (final m in cards) {
-          if (!seenIds.add(m.id)) continue;
-          final hasTag = m.genres.any(
-            (g) => g.toLowerCase() == tag.toLowerCase(),
-          );
-          merged.add(
-            hasTag ? m : m.copyWith(genres: [...m.genres, tag]),
-          );
-        }
-      } catch (_) {}
-    }
-    return merged;
-  }
-
   @override
-  Future<List<MangaSummary>> getLatest(int page, List<String> langs) async {
-    if (_isV1ListApi) {
-      return _v1ListGetLatest(page, langs);
-    }
-    if (_isMangaBakaApi) {
-      return _mangaBakaGetLatest(page, langs);
-    }
-    if (config.preset == SitePreset.restApi) {
-      return _restApiGetLatest(page, langs);
-    }
-    String? serverTypePath;
-    if (activeType != 'All') {
-      serverTypePath = _discoveredTypeUrls[activeType];
-    }
-    final serverSortPath = activeSort != 'Default' ? _discoveredSortUrls[activeSort] : null;
-    final customLatest = config.selectors['latestPath'];
-    final url = (serverTypePath != null && serverTypePath.isNotEmpty)
-        ? _buildCustomLatestUrl(serverTypePath, page)
-        : (serverSortPath != null && serverSortPath.isNotEmpty)
-            ? _buildCustomLatestUrl(serverSortPath, page)
-            : (customLatest != null &&
-                    customLatest.isNotEmpty &&
-                    config.preset != SitePreset.htmxArchive)
-                ? _buildCustomLatestUrl(customLatest, page)
-                : switch (config.preset) {
-                    SitePreset.htmxArchive => page <= 1
-                        ? '$_apiOrigin/manga/'
-                        : '$_apiOrigin/manga/page/$page/',
-                    SitePreset.mangaStream || SitePreset.madara =>
-                      page <= 1 ? '$_base/manga/' : '$_base/manga/page/$page/',
-                    SitePreset.inertia =>
-                      page <= 1 ? _base : '$_base/manga?page=$page',
-                    SitePreset.restApi || SitePreset.generic =>
-                      page <= 1 ? _base : '$_base/page/$page/',
-                  };
-    List<MangaSummary> tagTypeIfActive(List<MangaSummary> list) {
-      if (activeType == 'All' || serverTypePath == null) return list;
-      return list
-          .map((m) => m.mangaType == 'Unknown'
-              ? m.copyWith(mangaType: activeType)
-              : m)
-          .toList();
-    }
-    try {
-      final html = await _fetchHtml(url);
-      if (page <= 1 &&
-          config.preset == SitePreset.generic &&
-          !html.contains('<a ') &&
-          !_probedV1Api) {
-        _probedV1Api = true;
-        final v1Api = await _probeV1ListApiFromHtml(html, _base);
-        if (v1Api != null) {
-          _discoveredV1ApiBase = v1Api;
-          return await _v1ListGetLatest(page, langs);
-        }
-      }
-      final cards = _parseCards(html);
-      if (page <= 1) {
-        final doc = html_parser.parse(html);
-        if (_discoveredLatestPath == null) {
-          for (final a in doc.querySelectorAll('a[href*="/latest/"]')) {
-            final href = (a.attributes['href'] ?? '').trim();
-            if (_isSameHostOrRelative(href)) {
-              final p = _chapterPath(href);
-              if (p.isNotEmpty) {
-                _discoveredLatestPath = p;
-                break;
-              }
-            }
-          }
-        }
-        _discoverSortsFromDoc(doc);
-      }
-      if (cards.length > 3) {
-        final tagged = tagTypeIfActive(cards);
-        return (serverTypePath == null && serverSortPath == null)
-            ? await _mergeExtraContentCategories(tagged, url, html, page)
-            : tagged;
-      }
-      if (page <= 1) {
-        if ((url == _base || cards.length <= 3) &&
-            WebViewFetcher.instance.isSupported) {
-          final rendered = await WebViewFetcher.instance.fetchRenderedHtml(url);
-          if (rendered != null) {
-            final wvCards = _parseCards(rendered);
-            if (wvCards.length > cards.length) {
-              return (serverTypePath == null && serverSortPath == null)
-                  ? await _mergeExtraContentCategories(
-                      wvCards,
-                      url,
-                      rendered,
-                      page,
-                    )
-                  : wvCards;
-            }
-            if (cards.isNotEmpty) return cards;
-            final single = _parseSingleMangaFallback(rendered);
-            if (single.isNotEmpty) return single;
-          }
-        }
-        if (cards.isNotEmpty) return cards;
-        if (url != _base) {
-          final baseHtml = await _fetchHtml(_base);
-          final baseCards = _parseCards(baseHtml);
-          if (baseCards.isNotEmpty) return baseCards;
-          final single = _parseSingleMangaFallback(baseHtml);
-          if (single.isNotEmpty) return single;
-        }
-        final single = _parseSingleMangaFallback(html);
-        if (single.isNotEmpty) return single;
-      }
-    } catch (_) {}
-
-    if (page > 1 && config.preset == SitePreset.generic) {
-      final customLatest = config.selectors['latestPath'];
-      final path = (customLatest != null && customLatest.isNotEmpty)
-          ? customLatest
-          : _discoveredLatestPath;
-      final candidates = <String>[
-        if (path != null && path.isNotEmpty && !path.contains('?'))
-          '$_base/$path?page=$page',
-        '$_base/?page=$page',
-        '$_base/?p=$page',
-        '$_base/browse?page=$page',
-      ];
-      for (final queryUrl in candidates) {
-        try {
-          final queryPageCards = _parseCards(await _fetchHtml(queryUrl));
-          if (queryPageCards.isNotEmpty) return queryPageCards;
-        } catch (_) {}
-      }
-      return const [];
-    }
-
-    if (WebViewFetcher.instance.isSupported) {
-      final rendered = await WebViewFetcher.instance.fetchRenderedHtml(url);
-      if (rendered != null) {
-        final wvCards = _parseCards(rendered);
-        if (wvCards.isNotEmpty) return wvCards;
-        if (page <= 1) {
-          final single = _parseSingleMangaFallback(rendered);
-          if (single.isNotEmpty) return single;
-        }
-      }
-    }
-    if (page > 1) return const [];
-    final baseHtml = await _fetchHtml(_base);
-    final baseCards = _parseCards(baseHtml);
-    if (baseCards.isNotEmpty) return baseCards;
-    return _parseSingleMangaFallback(baseHtml);
-  }
+  Future<List<MangaSummary>> getLatest(int page, List<String> langs) =>
+      _getLatestImpl(page, langs);
 
   @override
   Future<List<MangaSummary>> search(
     String query,
     int page,
     List<String> langs,
-  ) async {
-    if (_isV1ListApi) {
-      return _v1ListSearch(query, page, langs);
-    }
-    if (_isMangaBakaApi) {
-      return _mangaBakaSearch(query, page, langs);
-    }
-    if (config.preset == SitePreset.restApi) {
-      return _restApiSearch(query, page, langs);
-    }
-    final encoded = Uri.encodeQueryComponent(query);
-    final customSearch = config.selectors['searchPath'];
-    final url = (customSearch != null && customSearch.isNotEmpty)
-        ? _buildCustomSearchUrl(customSearch, encoded, page)
-        : config.preset == SitePreset.htmxArchive
-            ? (page <= 1
-                ? '$_apiOrigin/?post_type=manga&s=$encoded'
-                : '$_apiOrigin/page/$page/?post_type=manga&s=$encoded')
-            : switch (config.preset) {
-            SitePreset.madara => page <= 1
-                ? '$_base/?s=$encoded&post_type=wp-manga'
-                : '$_base/page/$page/?s=$encoded&post_type=wp-manga',
-            SitePreset.inertia => page <= 1
-                ? '$_base/manga?search=$encoded'
-                : '$_base/manga?search=$encoded&page=$page',
-            _ => page <= 1
-                ? '$_base/?s=$encoded'
-                : '$_base/page/$page/?s=$encoded',
-          };
-    try {
-      final cards = _parseCards(await _fetchHtml(url));
-      if (cards.isNotEmpty) return cards;
-    } catch (_) {}
-    if (customSearch == null && config.preset == SitePreset.generic) {
-      for (final altUrl in [
-        page <= 1
-            ? '$_base/?view=home&q=$encoded'
-            : '$_base/?view=home&q=$encoded&p=$page',
-        '$_base/browse?keyword=$encoded&page=$page',
-      ]) {
-        try {
-          final altCards = _parseCards(await _fetchHtml(altUrl));
-          if (altCards.isNotEmpty) return altCards;
-        } catch (_) {}
-      }
-    }
-    if (WebViewFetcher.instance.isSupported) {
-      final rendered = await WebViewFetcher.instance.fetchRenderedHtml(url);
-      if (rendered != null) {
-        final wvCards = _parseCards(rendered);
-        if (wvCards.isNotEmpty) return wvCards;
-      }
-    }
-    if (page <= 1 && config.preset == SitePreset.generic) {
-      try {
-        final single = _parseSingleMangaFallback(await _fetchHtml(_base));
-        if (single.isNotEmpty) {
-          final qLower = query.toLowerCase();
-          final titleLower = single.first.title.toLowerCase();
-          if (qLower.isEmpty ||
-              titleLower.contains(qLower) ||
-              config.name.toLowerCase().contains(qLower)) {
-            return single;
-          }
-        }
-      } catch (_) {}
-    }
-    if (config.preset != SitePreset.inertia || page > 1) return const [];
-    return _parseCards(await _fetchHtml(_base));
-  }
+  ) =>
+      _searchImpl(query, page, langs);
 
   @override
   Future<MangaDetail> getMangaDetails(
@@ -912,6 +587,8 @@ class CustomSiteSource extends MangaSource {
         loadedDetailUrl = url;
         _resolvedDetailUrls[clean] = url;
         break;
+      } on CloudflareChallengeException {
+        rethrow;
       } catch (e) {
         lastErr = e;
       }
@@ -948,10 +625,14 @@ class CustomSiteSource extends MangaSource {
       'h1',
     ]) {
       for (final el in doc.querySelectorAll(sel)) {
-        final t = el.text.trim();
+        if (_isNavOrAd(el)) continue;
+        final t = el.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+        final tLower = t.toLowerCase();
         if (t.isNotEmpty &&
-            !ignoredDetailTitles.contains(t.toLowerCase()) &&
-            t.toLowerCase() != config.name.toLowerCase()) {
+            !ignoredDetailTitles.contains(tLower) &&
+            !tLower.contains('just a moment') &&
+            !tLower.startsWith('404') &&
+            tLower != config.name.toLowerCase()) {
           titleRaw = t;
           break;
         }
@@ -967,7 +648,7 @@ class CustomSiteSource extends MangaSource {
       titleRaw = (doc
                   .querySelector('meta[property="og:title"]')
                   ?.attributes['content']
-                  ?.split(RegExp(r'\s+[–—|]\s+'))
+                  ?.split(RegExp(r'\s+[–—|-]\s+'))
                   .first
                   .trim() ??
               doc
@@ -1215,16 +896,42 @@ class CustomSiteSource extends MangaSource {
 
     extractChaptersFromDoc(doc);
 
+    // Check if static HTML already has a dedicated single-issue reader link
+    // before waiting on the slower WebView fallback.
+    ChapterSummary? staticSingleIssue;
+    if (chapters.isEmpty) {
+      staticSingleIssue = SingleIssueService.instance.detectSingleIssueChapter(
+        doc: doc,
+        cleanMangaId: clean,
+        loadedDetailUrl: loadedDetailUrl,
+        baseUrl: _base,
+        defaultLang: config.langs.isNotEmpty ? config.langs.first : null,
+        pageImageSelector: config.selectors['pageImage'],
+      );
+      final currentDetailPath =
+          loadedDetailUrl != null ? _chapterPath(loadedDetailUrl) : clean;
+      if (staticSingleIssue != null &&
+          staticSingleIssue.id != currentDetailPath) {
+        chapters.add(staticSingleIssue);
+      }
+    }
+
     // SPA detail pages render chapters client-side.
+    var effectiveDoc = doc;
     if (chapters.isEmpty &&
         loadedDetailUrl != null &&
         WebViewFetcher.instance.isSupported) {
       final rendered = await WebViewFetcher.instance.fetchRenderedHtml(
         loadedDetailUrl,
+        timeout: const Duration(seconds: 10),
+        maxContentWait: const Duration(seconds: 4),
         waitForChapters: true,
+        priority: true,
       );
       if (rendered != null && rendered.isNotEmpty) {
-        extractChaptersFromDoc(html_parser.parse(rendered));
+        final wvDoc = html_parser.parse(rendered);
+        effectiveDoc = wvDoc;
+        extractChaptersFromDoc(wvDoc);
       }
     }
 
@@ -1333,60 +1040,17 @@ class CustomSiteSource extends MangaSource {
 
     sortChapters();
 
-    // One-shot support: if no chapter list was found, check for a "Read Now" CTA
-    // link or direct manga panel images on the comic detail page itself.
+    // Single-issue / gallery fallback (isolated in SingleIssueService).
     if (chapters.isEmpty) {
-      final readCtaRe = RegExp(
-        r'^(?:read(?:\s+now|\s+online|\s+manga|\s+comic|\s+chapter)?|start\s+reading|baca(?:\s+sekarang)?)$',
-        caseSensitive: false,
+      final singleIssue = SingleIssueService.instance.detectSingleIssueChapter(
+        doc: effectiveDoc,
+        cleanMangaId: clean,
+        loadedDetailUrl: loadedDetailUrl,
+        baseUrl: _base,
+        defaultLang: config.langs.isNotEmpty ? config.langs.first : null,
+        pageImageSelector: config.selectors['pageImage'],
       );
-      final detailPath =
-          loadedDetailUrl != null ? _chapterPath(loadedDetailUrl) : clean;
-      for (final a in doc.querySelectorAll('a[href]')) {
-        if (_isNavOrAd(a)) continue;
-        final href = (a.attributes['href'] ?? '').trim();
-        if (!_isSameHostOrRelative(href)) continue;
-        final label =
-            a.text.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
-        if (!readCtaRe.hasMatch(label)) continue;
-        final targetPath = _chapterPath(href);
-        if (targetPath.isEmpty || targetPath == detailPath) continue;
-        chapters.add(
-          ChapterSummary(
-            id: targetPath,
-            number: '1',
-            title: 'Oneshot',
-            lang: config.langs.isNotEmpty ? config.langs.first : null,
-          ),
-        );
-        break;
-      }
-    }
-
-    if (chapters.isEmpty) {
-      final oneshotId =
-          loadedDetailUrl != null ? _chapterPath(loadedDetailUrl) : clean;
-      if (oneshotId.isNotEmpty) {
-        final pageSel = config.selectors['pageImage'] ??
-            '#readerarea img, .reading-content img, #Baca_Komik img, #chimg-auh img, #_imageList img, .viewer_img img, main img, article img';
-        var directPanels = _extractPageImgs(doc.querySelectorAll(pageSel));
-        if (directPanels.isEmpty) {
-          directPanels = _extractPageImgs(doc.querySelectorAll('body img'));
-        }
-        directPanels = directPanels
-            .where((u) => !u.toLowerCase().contains('cover'))
-            .toList();
-        if (directPanels.length >= 2) {
-          chapters.add(
-            ChapterSummary(
-              id: oneshotId,
-              number: '1',
-              title: 'Oneshot (${directPanels.length} pages)',
-              lang: config.langs.isNotEmpty ? config.langs.first : null,
-            ),
-          );
-        }
-      }
+      if (singleIssue != null) chapters.add(singleIssue);
     }
 
     final detailTypeText = doc
@@ -1611,6 +1275,8 @@ class CustomSiteSource extends MangaSource {
         body = await _fetchHtml(url);
         loadedUrl = url;
         break;
+      } on CloudflareChallengeException {
+        rethrow;
       } catch (e) {
         lastErr = e;
       }
@@ -1638,33 +1304,19 @@ class CustomSiteSource extends MangaSource {
     if (pages.isEmpty) {
       pages = _extractPageImgs(doc.querySelectorAll('body img'));
     }
+    final initialCount = pages.length;
 
-    // Fallback 2: extract chapter image URLs embedded in Next.js RSC / script payloads
-    if (pages.isEmpty ||
-        pages.every((u) =>
-            u.contains('Coming%20Soon') || u.contains('img%20link'))) {
-      final scriptUrls = RegExp(
-        r'https?://[^"\\\s<>]+\.(?:webp|jpg|jpeg|png)(?:\?[^"\\\s<>]*)?',
-        caseSensitive: false,
-      )
-          .allMatches(body)
-          .map((m) => m.group(0)!)
-          .where((u) =>
-              (u.contains('/chapter') ||
-                  u.contains('/upload') ||
-                  u.contains('/M/')) &&
-              !u.contains('Coming%20Soon') &&
-              !u.contains('img%20link') &&
-              !u.contains('cover') &&
-              !u.contains('thumbnail') &&
-              !u.contains('logo') &&
-              !u.contains('avatar'))
-          .toSet()
-          .toList();
-      if (scriptUrls.isNotEmpty) {
-        pages = scriptUrls;
-      }
-    }
+    // Fallback 2: script gallery URLs & paginated single-image gallery reader
+    // (isolated in SingleIssueService).
+    pages = await SingleIssueService.instance.resolveGalleryOrPaginatedPages(
+      loadedUrl: loadedUrl,
+      body: body,
+      doc: doc,
+      initialPages: pages,
+      pageSelector: pageSelector,
+      baseUrl: _base,
+      fetchHtml: (url) => _fetchHtml(url, allowWebView: false),
+    );
 
     // Fallback 3: WebView JS-rendered DOM fallback if no or truncated panels found
     // (e.g. SSR pages that only pre-render the first 3 panels).
@@ -1691,6 +1343,11 @@ class CustomSiteSource extends MangaSource {
       }
     }
 
+    AppLogger.instance.info(
+      'Scraper',
+      '[Reader] initial=$initialCount final=${pages.length}',
+    );
+
     return ChapterPages(
       chapterId: clean,
       mangaId: mangaId ?? '',
@@ -1699,5 +1356,4 @@ class CustomSiteSource extends MangaSource {
       pages: pages,
     );
   }
-
 }

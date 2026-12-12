@@ -1,8 +1,10 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
-import 'package:sqflite/sqflite.dart';
+import 'package:sqflite_sqlcipher/sqflite.dart';
 
 import '../engine/security.dart';
 import '../models/manga.dart';
@@ -11,6 +13,7 @@ class LocalDb {
   LocalDb._();
   static final LocalDb instance = LocalDb._();
 
+  static const MethodChannel _securityChannel = MethodChannel('koma/security');
   final ValueNotifier<int> libraryRevision = ValueNotifier<int>(0);
   Database? _db;
   bool _dbUnavailable = false;
@@ -22,17 +25,72 @@ class LocalDb {
     if (_db != null) return _db!;
     if (_dbUnavailable) return null;
     try {
+      final dbKey =
+          await _securityChannel.invokeMethod<String>('getOrCreateDbKey');
+      if (dbKey == null || dbKey.isEmpty) {
+        _dbUnavailable = true;
+        return null;
+      }
       final dbPath = await getDatabasesPath();
+      final legacyPath = p.join(dbPath, 'komik_reader.db');
+      final encPath = p.join(dbPath, 'komik_reader_enc.db');
+      final hadEnc = await File(encPath).exists();
+
       _db = await openDatabase(
-        p.join(dbPath, 'komik_reader.db'),
+        encPath,
+        password: dbKey,
         version: 4,
         onCreate: (db, version) async => _ensureTables(db),
         onUpgrade: (db, oldVersion, newVersion) async => _ensureTables(db),
       );
+
+      if (!hadEnc && await File(legacyPath).exists()) {
+        await _migrateLegacyDb(legacyPath, _db!);
+      }
       return _db!;
     } catch (_) {
       _dbUnavailable = true;
       return null;
+    }
+  }
+
+  Future<void> _migrateLegacyDb(String legacyPath, Database target) async {
+    Database? legacy;
+    try {
+      legacy = await openDatabase(legacyPath, readOnly: true);
+      const tables = [
+        'bookmarks',
+        'history',
+        'settings',
+        'custom_sources',
+        'read_chapters',
+        'manga_detail_cache',
+        'logs',
+      ];
+      await target.transaction((txn) async {
+        for (final table in tables) {
+          try {
+            final rows = await legacy!.query(table);
+            for (final row in rows) {
+              await txn.insert(
+                table,
+                row,
+                conflictAlgorithm: ConflictAlgorithm.ignore,
+              );
+            }
+          } catch (_) {}
+        }
+      });
+    } catch (_) {
+      return;
+    } finally {
+      await legacy?.close();
+    }
+    for (final suffix in const ['', '-wal', '-shm', '-journal']) {
+      try {
+        final f = File('$legacyPath$suffix');
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
     }
   }
 

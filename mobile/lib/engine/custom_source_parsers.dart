@@ -7,17 +7,28 @@ extension _CustomSourceParsers on CustomSiteSource {
     );
     final rawBlocks = <String>[];
     for (final p in pEls) {
-      final t = p.text.toString().trim();
-      if (t.isNotEmpty) rawBlocks.add(t);
+      if (_isNavOrAd(p)) continue;
+      final t = p.text.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+      if (t.isEmpty) continue;
+      if (RegExp(
+        r'^(?:tags?|artists?|parod(?:y|ies)|characters?|pages?|language|categor(?:y|ies)|uploaded)\s*:',
+        caseSensitive: false,
+      ).hasMatch(t)) {
+        continue;
+      }
+      rawBlocks.add(t);
     }
-    var raw = rawBlocks.isNotEmpty
-        ? rawBlocks.join('\n\n')
-        : (doc
-                .querySelector('.summary, .desc, #Sinopsis, .entry-content, .synopsis')
-                ?.text
-                .toString()
-                .trim() ??
-            '');
+    var raw = '';
+    if (rawBlocks.isNotEmpty) {
+      raw = rawBlocks.join('\n\n');
+    } else {
+      final synEl = doc.querySelector(
+        '.summary, .desc, #Sinopsis, .synopsis, .entry-content',
+      );
+      if (synEl != null && synEl.querySelectorAll('a').length <= 5) {
+        raw = synEl.text.toString().trim();
+      }
+    }
     if (raw.isEmpty) {
       final headingBlocks = <String>[];
       for (final h in doc.querySelectorAll('h1, h2, h3, h4, h5, strong')) {
@@ -153,23 +164,39 @@ extension _CustomSourceParsers on CustomSiteSource {
   }
 
   bool _isNavOrAd(dynamic el) {
+    var insideContent = false;
+    var probe = el.parent;
+    while (probe != null) {
+      final pTag = (probe.localName ?? '').toString().toLowerCase();
+      if (pTag == 'main' || pTag == 'article') {
+        insideContent = true;
+        break;
+      }
+      if (pTag == 'body' || pTag == 'html') break;
+      probe = probe.parent;
+    }
+
     var cur = el.parent;
     while (cur != null) {
       final tag = (cur.localName ?? '').toString().toLowerCase();
       if (tag == 'body' || tag == 'html') break;
-      if (tag == 'nav' ||
-          tag == 'header' ||
-          tag == 'footer' ||
-          tag == 'aside') {
+      if (tag == 'nav' || tag == 'aside') {
+        return true;
+      }
+      if ((tag == 'header' || tag == 'footer') && !insideContent) {
         return true;
       }
       final cls = (cur.attributes['class'] ?? '').toString().toLowerCase();
       final id = (cur.attributes['id'] ?? '').toString().toLowerCase();
-      if (cls.contains('sidebar') ||
-          id.contains('sidebar') ||
-          cls.contains('code-block') ||
-          cls.contains('advertisement') ||
-          RegExp(r'(?:^|\s)ads?(?:\s|$|-)').hasMatch(cls)) {
+      final tokens = cls.split(RegExp(r'\s+'));
+      if (tokens.contains('sidebar') ||
+          tokens.contains('site-sidebar') ||
+          tokens.contains('widget-area') ||
+          id == 'sidebar' ||
+          id == 'secondary' ||
+          tokens.contains('code-block') ||
+          tokens.contains('advertisement') ||
+          tokens.any((t) => t == 'ad' || t == 'ads' || t.startsWith('ad-'))) {
         return true;
       }
       cur = cur.parent;
@@ -178,11 +205,18 @@ extension _CustomSourceParsers on CustomSiteSource {
   }
 
   bool _isSameHostOrRelative(String href) {
-    if (href.isEmpty || href.startsWith('#')) return false;
-    if (href.startsWith('/')) return true;
-    final uri = Uri.tryParse(href);
+    final trimmed = href.trim();
+    if (trimmed.isEmpty ||
+        trimmed.startsWith('#') ||
+        trimmed.toLowerCase().startsWith('javascript:') ||
+        trimmed.toLowerCase().startsWith('mailto:')) {
+      return false;
+    }
+    if (trimmed.startsWith('/')) return true;
+    final uri = Uri.tryParse(trimmed);
     final baseUri = Uri.tryParse(_base);
-    if (uri == null || baseUri == null || !uri.hasScheme) return false;
+    if (uri == null || baseUri == null) return false;
+    if (!uri.hasScheme) return true;
     final h1 = uri.host.replaceFirst('www.', '').toLowerCase();
     final h2 = baseUri.host.replaceFirst('www.', '').toLowerCase();
     return h1 == h2;
@@ -287,6 +321,13 @@ extension _CustomSourceParsers on CustomSiteSource {
     for (final card in doc.querySelectorAll(cardSel)) {
       final href =
           card.attributes['href'] ?? card.querySelector(linkSel)?.attributes['href'];
+      if (href != null &&
+          RegExp(
+            r'/(?:category|categories|genre|genres|tag|tags)/',
+            caseSensitive: false,
+          ).hasMatch(href)) {
+        continue;
+      }
       final id = _slug(href);
       if (id.isEmpty || !seen.add(id)) continue;
       final resolvedHref = _normalizeUrl(href);
@@ -959,15 +1000,36 @@ extension _CustomSourceParsers on CustomSiteSource {
           }
           return true;
         })
-        .map((img) => _normalizeUrl(
-              (img.attributes['data-url'] ??
-                      img.attributes['data-src'] ??
-                      img.attributes['data-lazy-src'] ??
-                      img.attributes['src'])
-                  ?.toString(),
-            ))
+        .map((img) {
+          var rawSrc = (img.attributes['data-url'] ??
+                  img.attributes['data-src'] ??
+                  img.attributes['data-cfsrc'] ??
+                  img.attributes['data-full-url'] ??
+                  img.attributes['data-image'] ??
+                  img.attributes['data-original'] ??
+                  img.attributes['data-lazy'] ??
+                  img.attributes['data-lazy-src'] ??
+                  img.attributes['src'])
+              ?.toString();
+          if (rawSrc == null ||
+              rawSrc.trim().isEmpty ||
+              rawSrc.trim().startsWith('data:image/')) {
+            final srcset = (img.attributes['data-srcset'] ??
+                    img.attributes['srcset'] ??
+                    '')
+                .toString()
+                .trim();
+            if (srcset.isNotEmpty) {
+              rawSrc = srcset.split(',').first.trim().split(' ').first.trim();
+            } else if (rawSrc != null && rawSrc.trim().startsWith('data:image/')) {
+              rawSrc = '';
+            }
+          }
+          return _normalizeUrl(rawSrc);
+        })
         .where((u) =>
             u.isNotEmpty &&
+            !u.startsWith('data:image/') &&
             !u.contains('loading') &&
             !u.contains('logo') &&
             !u.contains('avatar') &&

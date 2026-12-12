@@ -1,13 +1,23 @@
 package com.komik.reader.komik_reader
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import android.webkit.CookieManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.security.KeyStore
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -37,6 +47,107 @@ class MainActivity : FlutterActivity() {
                     CookieManager.getInstance().removeAllCookies { _ ->
                         CookieManager.getInstance().flush()
                         result.success(true)
+                    }
+                } else if (call.method == "clearCookiesExcept") {
+                    val clearUrls = call.argument<List<String>>("clearUrls") ?: emptyList()
+                    val keepUrls = call.argument<List<String>>("keepUrls") ?: emptyList()
+                    val cm = CookieManager.getInstance()
+                    val kept = mutableListOf<Pair<String, String>>()
+                    for (url in keepUrls) {
+                        val parsed = Uri.parse(url)
+                        val scheme = parsed.scheme?.lowercase()
+                        val host = parsed.host?.lowercase()
+                        if ((scheme == "http" || scheme == "https") && !host.isNullOrEmpty()) {
+                            val origin = "$scheme://$host"
+                            val cookie = cm.getCookie(origin) ?: cm.getCookie(url)
+                            if (!cookie.isNullOrEmpty()) {
+                                kept.add(origin to cookie)
+                            }
+                        }
+                    }
+                    for (url in clearUrls) {
+                        val parsed = Uri.parse(url)
+                        val scheme = parsed.scheme?.lowercase()
+                        val host = parsed.host?.lowercase()
+                        if ((scheme == "http" || scheme == "https") && !host.isNullOrEmpty()) {
+                            android.webkit.WebStorage.getInstance().deleteOrigin("$scheme://$host")
+                        }
+                    }
+                    cm.removeAllCookies { _ ->
+                        for ((origin, raw) in kept) {
+                            for (entry in raw.split(';')) {
+                                val trimmed = entry.trim()
+                                if (trimmed.contains('=')) {
+                                    cm.setCookie(origin, "$trimmed; Path=/; Secure")
+                                }
+                            }
+                        }
+                        cm.flush()
+                        result.success(true)
+                    }
+                } else if (call.method == "clearCookiesForUrl") {
+                    val url = call.argument<String>("url")
+                    val parsed = if (url != null) Uri.parse(url) else null
+                    val scheme = parsed?.scheme?.lowercase()
+                    val host = parsed?.host?.lowercase()
+                    if (parsed != null && (scheme == "http" || scheme == "https") && !host.isNullOrEmpty()) {
+                        val cm = CookieManager.getInstance()
+                        val parts = host.split('.')
+                        val rootDomain = if (parts.size >= 2) {
+                            "${parts[parts.size - 2]}.${parts[parts.size - 1]}"
+                        } else {
+                            host
+                        }
+                        val origins = linkedSetOf(
+                            "$scheme://$host",
+                            "https://$host",
+                            "https://$rootDomain",
+                            "https://www.$rootDomain"
+                        )
+                        val cookieNames = linkedSetOf(
+                            "cf_clearance",
+                            "__cf_bm",
+                            "__cflb",
+                            "cf_chl_2",
+                            "cf_chl_prog",
+                            "cf_chl_rc_m"
+                        )
+                        val rawCandidates = listOfNotNull(
+                            cm.getCookie(url),
+                            *origins.map { cm.getCookie(it) }.toTypedArray()
+                        )
+                        for (raw in rawCandidates) {
+                            for (entry in raw.split(';')) {
+                                val name = entry.substringBefore('=').trim()
+                                if (name.isNotEmpty()) cookieNames.add(name)
+                            }
+                        }
+                        val secureAttr = if (scheme == "https") "; Secure" else ""
+                        for (origin in origins) {
+                            for (name in cookieNames) {
+                                cm.setCookie(origin, "$name=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/$secureAttr")
+                                cm.setCookie(origin, "$name=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/; Domain=$host$secureAttr")
+                                cm.setCookie(origin, "$name=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/; Domain=.$rootDomain$secureAttr")
+                            }
+                            android.webkit.WebStorage.getInstance().deleteOrigin(origin)
+                        }
+                        cm.flush()
+                        result.success(true)
+                    } else {
+                        result.success(false)
+                    }
+                } else {
+                    result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "koma/security")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "getOrCreateDbKey") {
+                    try {
+                        result.success(getOrCreateDbKey())
+                    } catch (e: Exception) {
+                        result.error("KEYSTORE_ERROR", e.message ?: "Failed to access Keystore", null)
                     }
                 } else {
                     result.notImplemented()
@@ -142,6 +253,54 @@ class MainActivity : FlutterActivity() {
             return
         }
         super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    private fun getOrCreateDbKey(): String {
+        val prefs = getSharedPreferences("koma_secure_prefs", Context.MODE_PRIVATE)
+        val encB64 = prefs.getString("db_key_enc", null)
+        val ivB64 = prefs.getString("db_key_iv", null)
+
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val alias = "koma_db_master_key"
+        val masterKey = if (keyStore.containsAlias(alias)) {
+            keyStore.getKey(alias, null) as SecretKey
+        } else {
+            val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            kg.init(
+                KeyGenParameterSpec.Builder(
+                    alias,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build()
+            )
+            kg.generateKey()
+        }
+
+        if (!encB64.isNullOrEmpty() && !ivB64.isNullOrEmpty()) {
+            try {
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, masterKey, GCMParameterSpec(128, Base64.decode(ivB64, Base64.NO_WRAP)))
+                val plain = cipher.doFinal(Base64.decode(encB64, Base64.NO_WRAP))
+                return String(plain, Charsets.UTF_8)
+            } catch (_: Exception) {
+                // Regenerate if keystore entry was invalidated.
+            }
+        }
+
+        val rawBytes = ByteArray(32)
+        SecureRandom().nextBytes(rawBytes)
+        val dbPassphrase = Base64.encodeToString(rawBytes, Base64.NO_WRAP)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, masterKey)
+        val encrypted = cipher.doFinal(dbPassphrase.toByteArray(Charsets.UTF_8))
+        prefs.edit()
+            .putString("db_key_enc", Base64.encodeToString(encrypted, Base64.NO_WRAP))
+            .putString("db_key_iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+            .apply()
+        return dbPassphrase
     }
 
     private fun writeBackupToTree(

@@ -188,13 +188,14 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
           if (hasNewChapters || hasNewGenres || hasNewType) {
             final latest = detail.chapters.isNotEmpty ? detail.chapters.first : null;
             final latestTitle = latest?.title ?? '';
-            String? oneshotLabel;
+            String? singleIssueLabel;
             if (detail.chapters.length == 1 &&
-                latestTitle.toLowerCase().startsWith('oneshot')) {
+                (latestTitle.toLowerCase().startsWith('single issue') ||
+                    latestTitle.toLowerCase().startsWith('oneshot'))) {
               final pm = RegExp(r'(\d+)\s*pages?', caseSensitive: false)
                   .firstMatch(latestTitle);
               if (pm != null) {
-                oneshotLabel = '${pm.group(1)} pages';
+                singleIssueLabel = '${pm.group(1)} pages';
               } else {
                 try {
                   final cp = await ApiClient.instance
@@ -205,18 +206,18 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
                       )
                       .timeout(const Duration(seconds: 6));
                   if (cp.pages.isNotEmpty) {
-                    oneshotLabel = '${cp.pages.length} pages';
+                    singleIssueLabel = '${cp.pages.length} pages';
                   }
                 } catch (_) {}
               }
-              oneshotLabel ??= 'Oneshot';
+              singleIssueLabel ??= 'Single Issue';
             }
             final num = latest != null
                 ? (double.tryParse(latest.number) ?? 0.0)
                 : item.chapterNumber;
             final updated = item.copyWith(
               latestChapter: hasNewChapters
-                  ? (oneshotLabel ?? 'Chapter ${latest!.number}')
+                  ? (singleIssueLabel ?? 'Chapter ${latest!.number}')
                   : null,
               chapterNumber: hasNewChapters ? num : null,
               mangaType: hasNewType ? detail.mangaType : null,

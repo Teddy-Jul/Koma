@@ -16,6 +16,7 @@ CHANGES.md
 Work.md
 LOCAL_SETUP.md
 logs/
+scripts/flutter_run_logged.ps1
 mobile/android/app/google-services.json
 *firebase-adminsdk*.json
 .env

@@ -104,7 +104,8 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
       _error = null;
     });
     try {
-      final detail = await ApiClient.instance.getMangaDetail(
+      final detail = await ApiClient.instance
+          .getMangaDetail(
         sourceId: _activeSourceId,
         mangaId: _activeMangaId,
         langs: widget.langs,
@@ -125,7 +126,8 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
             });
           }
         },
-      );
+      )
+          .timeout(const Duration(seconds: 25));
       if (!mounted || gen != _loadGen) return;
       final isBm = await LocalDb.instance.isBookmarked(
         _activeSourceId,
@@ -655,10 +657,13 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
               children: [
                 Text(
                   (d.chapters.length == 1 &&
-                          (d.chapters.first.title ?? '')
-                              .toLowerCase()
-                              .startsWith('oneshot'))
-                      ? (d.chapters.first.title ?? 'Oneshot')
+                          ((d.chapters.first.title ?? '')
+                                  .toLowerCase()
+                                  .startsWith('single issue') ||
+                              (d.chapters.first.title ?? '')
+                                  .toLowerCase()
+                                  .startsWith('oneshot')))
+                      ? (d.chapters.first.title ?? 'Single Issue')
                       : 'Chapters (${d.chapters.length})',
                   style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                 ),

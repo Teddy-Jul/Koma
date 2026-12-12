@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -86,6 +87,39 @@ class ApiClient {
     AppLogger.instance.info('PRIVACY', 'Cleared all WebView and source cookies');
   }
 
+  Future<void> clearCookiesForSources(Set<String> sourceIds) async {
+    if (sourceIds.isEmpty) return;
+    await SourceRegistry.instance.init();
+    final allInfos = SourceRegistry.instance.listInfos();
+    final clearUrls = <String>[];
+    final keepUrls = <String>[];
+    for (final info in allInfos) {
+      if (sourceIds.contains(info.id)) {
+        clearUrls.add(info.baseUrl);
+      } else {
+        keepUrls.add(info.baseUrl);
+      }
+    }
+    await WebViewFetcher.instance.clearCookiesExcept(
+      clearUrls: clearUrls,
+      keepUrls: keepUrls,
+    );
+    var cleared = 0;
+    for (final id in sourceIds) {
+      final src = SourceRegistry.instance.get(id);
+      if (src == null) continue;
+      src.clearCachedCookies();
+      clearCacheForSource(id);
+      _detailCache.removeWhere((k, _) => k.startsWith('$id:'));
+      _pagesCache.removeWhere((k, _) => k.startsWith('$id:'));
+      cleared++;
+    }
+    AppLogger.instance.info(
+      'PRIVACY',
+      'Cleared cookies and cache for $cleared selected source(s)',
+    );
+  }
+
   Future<List<SourceStatusInfo>> getSources() async {
     await SourceRegistry.instance.init();
     return SourceRegistry.instance.listInfos();
@@ -97,17 +131,47 @@ class ApiClient {
     List<String>? langs,
   }) async {
     await SourceRegistry.instance.init();
-    final cfg = await buildCustomConfigFromUrl(
-      rawUrl: url,
-      name: name,
-      langs: langs,
+    final uri = SecurityGuard.validateExternalUrl(
+      url.trim().contains('://') ? url.trim() : 'https://${url.trim()}',
     );
-    await SourceRegistry.instance.installCustom(cfg);
+    final host = uri.host.replaceFirst(RegExp(r'^www\.'), '').toLowerCase();
+    final id = host.replaceAll(RegExp(r'[^a-z0-9]+'), '-');
+    final displayName = (name != null && name.trim().isNotEmpty)
+        ? name.trim()
+        : host;
+    final cleanLangs = (langs == null || langs.isEmpty) ? ['en', 'id'] : langs;
+    final initialCfg = CustomSourceConfig(
+      id: id,
+      name: displayName,
+      baseUrl: '${uri.scheme}://${uri.host}',
+      langs: cleanLangs,
+      description: 'Custom site ($host)',
+      preset: SitePreset.generic,
+    );
+    await SourceRegistry.instance.installCustom(initialCfg);
     sourcesRevision.value++;
     AppLogger.instance.info(
       'SOURCES',
-      'Added custom site: ${cfg.name} (${cfg.preset.name})',
+      'Added custom site: ${initialCfg.name} (pending auto-detect)',
     );
+
+    unawaited(() async {
+      try {
+        final detected = await buildCustomConfigFromUrl(
+          rawUrl: url,
+          name: name,
+          langs: langs,
+        ).timeout(const Duration(seconds: 15));
+        await SourceRegistry.instance.installCustom(detected);
+        sourcesRevision.value++;
+        AppLogger.instance.info(
+          'SOURCES',
+          'Auto-detected custom site: ${detected.name} (${detected.preset.name})',
+        );
+      } catch (_) {
+        // Keep initial config even if site blocks background auto-detect (e.g. Turnstile).
+      }
+    }());
   }
 
   Future<void> updateCustomUrl({
@@ -160,6 +224,8 @@ class ApiClient {
     if (!removed) {
       throw Exception('Source not found');
     }
+    await LocalDb.instance.setSourceIncognito(id, false);
+    clearCacheForSource(id);
     sourcesRevision.value++;
     AppLogger.instance.info('SOURCES', 'Removed source: $id');
   }
@@ -399,16 +465,22 @@ class ApiClient {
       throw Exception('Source paused for safety: $paused');
     }
 
+    bool isUsableDetailCache(MangaDetail d) =>
+        d.chapters.isNotEmpty &&
+        !(d.chapters.length == 1 && d.chapters.first.id == mangaId);
+
     final key = 'detail:$sourceId:$mangaId:${langs.join(',')}';
     if (!forceRefresh) {
       final cached = _detailCache[key];
-      if (cached != null && cached.isValid) return cached.value;
+      if (cached != null && cached.isValid && isUsableDetailCache(cached.value)) {
+        return cached.value;
+      }
       final persisted = await LocalDb.instance.getCachedMangaDetail(
         sourceId,
         mangaId,
         langs,
       );
-      if (persisted != null) {
+      if (persisted != null && isUsableDetailCache(persisted)) {
         _detailCache[key] = _CacheEntry(persisted, const Duration(minutes: 10));
         return persisted;
       }

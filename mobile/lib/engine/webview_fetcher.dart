@@ -10,6 +10,19 @@ import 'package:webview_flutter/webview_flutter.dart';
 import '../services/app_logger.dart';
 import 'security.dart';
 
+class CloudflareChallengeException implements Exception {
+  final String url;
+  final String message;
+  const CloudflareChallengeException(
+    this.url, {
+    this.message =
+        'Cloudflare Turnstile / verification required. Tap "Open in WebView" to complete the check.',
+  });
+
+  @override
+  String toString() => message;
+}
+
 /// Invisible WebView fallback for JavaScript-rendered websites when static HTML
 /// scraping returns no comics or no chapter panels.
 class WebViewFetcher {
@@ -48,6 +61,33 @@ class WebViewFetcher {
         await _cookieChannel.invokeMethod<bool>('clearCookies');
       } catch (_) {}
     }
+  }
+
+  Future<void> clearCookiesForUrl(String url) async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _cookieChannel.invokeMethod<bool>(
+        'clearCookiesForUrl',
+        {'url': url},
+      );
+    } catch (_) {}
+  }
+
+  Future<void> clearCookiesExcept({
+    required List<String> clearUrls,
+    required List<String> keepUrls,
+  }) async {
+    if (kIsWeb) return;
+    if (!Platform.isAndroid) {
+      await clearAllCookies();
+      return;
+    }
+    try {
+      await _cookieChannel.invokeMethod<bool>('clearCookiesExcept', {
+        'clearUrls': clearUrls,
+        'keepUrls': keepUrls,
+      });
+    } catch (_) {}
   }
 
   bool get isSupported =>
@@ -167,6 +207,72 @@ class WebViewFetcher {
       await ctrl.loadRequest(uri);
       await loadCompleter.future.timeout(timeout, onTimeout: () {});
       await Future<void>.delayed(waitAfterLoad);
+
+      const challengeCheckJs = r'''
+        (function(){
+          const t = (document.title || '').toLowerCase();
+          const hasCf = !!document.querySelector(
+            '#challenge-form, #challenge-stage, .cf-turnstile, iframe[src*="challenges.cloudflare.com"], script[src*="challenges.cloudflare.com"]'
+          );
+          if (t.includes('just a moment') || t.includes('attention required') || hasCf) return 1;
+          const bodyText = (document.body ? document.body.innerText : '').toLowerCase();
+          const hasAgeInput = !!document.querySelector(
+            'input[name*="year" i], input[name*="birth" i], select[name*="year" i], input[type="number"], input[type="date"], input[placeholder*="YYYY" i], input[placeholder*="YY" i], input[placeholder*="DD" i], input[placeholder*="MM" i], #age-gate, .age-gate, .age-verification'
+          );
+          const hasAgeButton = Array.from(document.querySelectorAll('button, a')).some(el => {
+            const txt = (el.innerText || '').trim().toLowerCase();
+            return /^(?:yes,?\s*i\s*am\s*18\+?.*|i\s*am\s*18\s*(?:or\s*older|\+)?|enter|confirm)$/.test(txt);
+          });
+          const hasAgeText = bodyText.includes('date of birth') ||
+            bodyText.includes('enter your birthday') ||
+            bodyText.includes('confirm your age') ||
+            bodyText.includes('age verification') ||
+            bodyText.includes('18 or older') ||
+            bodyText.includes('are you 18') ||
+            bodyText.includes('over 18') ||
+            bodyText.includes('18 years');
+          const fewLinks = document.querySelectorAll('a[href]').length < 15;
+          if (hasAgeText && (hasAgeInput || (hasAgeButton && fewLinks))) return 2;
+          return 0;
+        })()
+      ''';
+      final firstCfRaw = await ctrl
+          .runJavaScriptReturningResult(challengeCheckJs)
+          .timeout(const Duration(seconds: 2), onTimeout: () => 0);
+      final firstGate = int.tryParse(firstCfRaw.toString()) ?? 0;
+      if (firstGate == 2) {
+        AppLogger.instance.warn(
+          'WebView',
+          'Age verification gate detected; user WebView confirmation required',
+        );
+        throw CloudflareChallengeException(
+          url,
+          message:
+              'Age verification required. Tap "Open in WebView" to confirm your age.',
+        );
+      }
+      if (firstGate == 1) {
+        // Allow brief window (3s) for invisible JS challenge to auto-pass;
+        // if still challenged (interactive Turnstile), fail fast for WebView.
+        var stillChallenged = true;
+        for (var i = 0; i < 6; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+          final retryRaw = await ctrl
+              .runJavaScriptReturningResult(challengeCheckJs)
+              .timeout(const Duration(seconds: 2), onTimeout: () => 1);
+          if ((int.tryParse(retryRaw.toString()) ?? 1) == 0) {
+            stillChallenged = false;
+            break;
+          }
+        }
+        if (stillChallenged) {
+          AppLogger.instance.warn(
+            'WebView',
+            'Cloudflare Turnstile challenge detected; user WebView verification required',
+          );
+          throw CloudflareChallengeException(url);
+        }
+      }
       final deadline = DateTime.now().add(maxContentWait);
       var prevImgCount = -1;
       var stablePolls = 0;
@@ -218,6 +324,8 @@ class WebViewFetcher {
         return raw;
       }
       return raw.toString();
+    } on CloudflareChallengeException {
+      rethrow;
     } catch (e) {
       AppLogger.instance.warn('WEBVIEW', 'Fallback failed for $url: $e');
       return null;
