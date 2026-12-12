@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import '../models/manga.dart';
 import '../services/api_client.dart';
 import '../services/app_logger.dart';
+import '../services/feed_service.dart';
 import '../services/local_db.dart';
+import '../services/source_catalog_service.dart';
 import '../widgets/manga_collection_view.dart';
 import '../widgets/manga_filter_sheet.dart';
 import 'manga_detail_screen.dart';
@@ -106,7 +108,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Future<void> _loadSources() async {
     try {
-      final list = await ApiClient.instance.getSources();
+      final list = await SourceCatalogService.instance.getSources();
       if (mounted) {
         setState(() {
           _sources = list;
@@ -141,7 +143,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       });
     }
     try {
-      final result = await ApiClient.instance.getMangaList(
+      final result = await FeedService.instance.getMangaList(
         source: 'all',
         query: _searchCtrl.text,
         langs: _selectedLangs,
@@ -181,7 +183,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     setState(() => _loadingMore = true);
     final nextPage = _page + 1;
     try {
-      final result = await ApiClient.instance.getMangaList(
+      final result = await FeedService.instance.getMangaList(
         source: 'all',
         query: _searchCtrl.text,
         langs: _selectedLangs,
@@ -211,7 +213,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Future<void> _refreshAll() async {
-    ApiClient.instance.clearListCache();
+    FeedService.instance.clearListCache();
     await _loadSources();
     await _loadManga();
   }

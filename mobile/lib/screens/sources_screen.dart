@@ -1,13 +1,11 @@
 import 'package:flutter/material.dart';
 
-import '../engine/custom_source.dart';
-import '../engine/manga_source.dart';
 import '../models/manga.dart';
-import '../services/api_client.dart';
 import '../services/local_db.dart';
+import '../services/source_catalog_service.dart';
 import '../widgets/group_dialogs.dart';
-import 'source_browse_screen.dart';
-import 'webview_screen.dart';
+import 'sources/source_card.dart';
+import 'sources/source_dialogs.dart';
 
 class SourcesScreen extends StatefulWidget {
   const SourcesScreen({super.key});
@@ -98,7 +96,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
     );
     if (confirmed != true) return;
     for (final id in List<String>.from(_selectedIds)) {
-      await ApiClient.instance.removeSource(id);
+      await SourceCatalogService.instance.removeSource(id);
     }
     if (mounted) {
       setState(() => _selectedIds.clear());
@@ -125,7 +123,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
     });
     try {
       final results = await Future.wait([
-        ApiClient.instance.getSources(),
+        SourceCatalogService.instance.getSources(),
         LocalDb.instance.getIncognitoSources(),
         LocalDb.instance.getGroups('sources'),
         LocalDb.instance.getGroupMap('sources'),
@@ -153,158 +151,9 @@ class _SourcesScreenState extends State<SourcesScreen> {
     }
   }
 
-  Future<void> _showAddUrlDialog() async {
-    final urlCtrl = TextEditingController();
-    final nameCtrl = TextEditingController();
-
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Add Website by URL'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: urlCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Website URL',
-                hintText: 'https://example.com',
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: nameCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Display Name (optional)',
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Add'),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed != true || urlCtrl.text.trim().isEmpty) return;
-
-    try {
-      await ApiClient.instance.addCustomUrl(
-        url: urlCtrl.text.trim(),
-        name: nameCtrl.text.trim(),
-      );
-      await _load();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Website added!')),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to add website: $e')),
-        );
-      }
-    }
-  }
-
-  Future<void> _showEditSourceDialog(SourceStatusInfo src) async {
-    await SourceRegistry.instance.init();
-    final registered = SourceRegistry.instance.get(src.id);
-    final latestPath = registered is CustomSiteSource
-        ? registered.config.selectors['latestPath']
-        : null;
-    final initialUrl = (latestPath != null && latestPath.isNotEmpty)
-        ? '${src.baseUrl}/$latestPath'
-        : src.baseUrl;
-
-    final urlCtrl = TextEditingController(text: initialUrl);
-    final nameCtrl = TextEditingController(text: src.name);
-    final langsCtrl = TextEditingController(text: src.langs.join(', '));
-    if (!mounted) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Edit Source'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: urlCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Website URL',
-                hintText: 'https://example.com',
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: nameCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Display Name',
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: langsCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Languages (e.g. id, en)',
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Save'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || urlCtrl.text.trim().isEmpty) return;
-
-    final parsedLangs = langsCtrl.text
-        .split(',')
-        .map((s) => s.trim().toLowerCase())
-        .where((s) => s.isNotEmpty)
-        .toList();
-
-    try {
-      await ApiClient.instance.updateCustomUrl(
-        existingId: src.id,
-        url: urlCtrl.text.trim(),
-        name: nameCtrl.text.trim(),
-        langs: parsedLangs.isNotEmpty ? parsedLangs : null,
-      );
-      await _load();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Source updated!')),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to update source: $e')),
-        );
-      }
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final q = _query.trim().toLowerCase();
-
     final filteredInstalled = _installed.where((src) {
       if (q.isEmpty) return true;
       return src.name.toLowerCase().contains(q) ||
@@ -347,55 +196,61 @@ class _SourcesScreenState extends State<SourcesScreen> {
                 ),
               ]
             : [
-          PopupMenuButton<String>(
-            icon: Icon(
-              _groupMode == 'none'
-                  ? Icons.workspaces_outlined
-                  : Icons.workspaces,
-              color: _groupMode == 'none' ? null : Colors.tealAccent,
-            ),
-            tooltip: 'Group sources',
-            onSelected: (val) async {
-              if (val == 'manage') {
-                final changed = await showManageGroupsDialog(
-                  context,
-                  namespace: 'sources',
-                );
-                if (changed) await _load();
-                return;
-              }
-              setState(() => _groupMode = val);
-              await LocalDb.instance.setSetting('sources_group_mode', val);
-            },
-            itemBuilder: (_) => [
-              CheckedPopupMenuItem(
-                value: 'none',
-                checked: _groupMode == 'none',
-                child: const Text('No Grouping'),
-              ),
-              CheckedPopupMenuItem(
-                value: 'custom',
-                checked: _groupMode == 'custom',
-                child: const Text('Group by Custom Folder'),
-              ),
-              CheckedPopupMenuItem(
-                value: 'lang',
-                checked: _groupMode == 'lang',
-                child: const Text('Group by Language'),
-              ),
-              const PopupMenuDivider(),
-              const PopupMenuItem(
-                value: 'manage',
-                child: Text('Manage Groups...'),
-              ),
-            ],
-          ),
-          IconButton(
-            icon: const Icon(Icons.add_link),
-            tooltip: 'Add Website by URL',
-            onPressed: _showAddUrlDialog,
-          ),
-        ],
+                PopupMenuButton<String>(
+                  icon: Icon(
+                    _groupMode == 'none'
+                        ? Icons.workspaces_outlined
+                        : Icons.workspaces,
+                    color: _groupMode == 'none' ? null : Colors.tealAccent,
+                  ),
+                  tooltip: 'Group sources',
+                  onSelected: (val) async {
+                    if (val == 'manage') {
+                      final changed = await showManageGroupsDialog(
+                        context,
+                        namespace: 'sources',
+                      );
+                      if (changed) await _load();
+                      return;
+                    }
+                    setState(() => _groupMode = val);
+                    await LocalDb.instance.setSetting(
+                      'sources_group_mode',
+                      val,
+                    );
+                  },
+                  itemBuilder: (_) => [
+                    CheckedPopupMenuItem(
+                      value: 'none',
+                      checked: _groupMode == 'none',
+                      child: const Text('No Grouping'),
+                    ),
+                    CheckedPopupMenuItem(
+                      value: 'custom',
+                      checked: _groupMode == 'custom',
+                      child: const Text('Group by Custom Folder'),
+                    ),
+                    CheckedPopupMenuItem(
+                      value: 'lang',
+                      checked: _groupMode == 'lang',
+                      child: const Text('Group by Language'),
+                    ),
+                    const PopupMenuDivider(),
+                    const PopupMenuItem(
+                      value: 'manage',
+                      child: Text('Manage Groups...'),
+                    ),
+                  ],
+                ),
+                IconButton(
+                  icon: const Icon(Icons.add_link),
+                  tooltip: 'Add Website by URL',
+                  onPressed: () async {
+                    final added = await showAddSourceUrlDialog(context);
+                    if (added) await _load();
+                  },
+                ),
+              ],
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
@@ -406,7 +261,10 @@ class _SourcesScreenState extends State<SourcesScreen> {
                     children: [
                       Text(_error!),
                       const SizedBox(height: 10),
-                      FilledButton(onPressed: _load, child: const Text('Retry')),
+                      FilledButton(
+                        onPressed: _load,
+                        child: const Text('Retry'),
+                      ),
                     ],
                   ),
                 )
@@ -438,185 +296,23 @@ class _SourcesScreenState extends State<SourcesScreen> {
                         ),
                       ),
                     ),
-                    Expanded(
-                      child: _buildInstalledTab(filteredInstalled),
-                    ),
+                    Expanded(child: _buildInstalledTab(filteredInstalled)),
                   ],
                 ),
     );
   }
 
-  Widget _buildSourceCard(SourceStatusInfo src) {
-    final paused = src.pausedReason != null;
-    final incognito = _incognitoIds.contains(src.id);
-    final selected = _selectedIds.contains(src.id);
-    return Card(
-      child: ListTile(
-        selected: selected,
-        title: Text(src.name),
-        subtitle: Text(
-          paused
-              ? 'Paused (Safety): ${src.pausedReason}'
-              : '${src.langs.join(', ').toUpperCase()} • ${src.baseUrl}',
-        ),
-        leading: Icon(
-          paused ? Icons.warning_amber : Icons.public,
-          color: paused ? Colors.orange : Colors.tealAccent,
-        ),
-        trailing: _selecting
-            ? Checkbox(
-                value: selected,
-                onChanged: (_) => _toggleSelect(src.id),
-              )
-            : Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    icon: const Icon(Icons.public),
-                    tooltip: 'Open in WebView',
-                    onPressed: () async {
-                      await Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => WebViewScreen(
-                            url: src.baseUrl,
-                            title: src.name,
-                          ),
-                        ),
-                      );
-                      ApiClient.instance.clearCacheForSource(src.id);
-                      await _load();
-                    },
-                  ),
-                  const Icon(Icons.chevron_right),
-                ],
-              ),
-        onTap: () async {
-          if (_selecting) {
-            _toggleSelect(src.id);
-            return;
-          }
-          await Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => SourceBrowseScreen(source: src),
-            ),
-          );
-          await _load();
-        },
-        onLongPress: () async {
-          if (_selecting) {
-            _toggleSelect(src.id);
-            return;
-          }
-          final action = await showModalBottomSheet<String>(
-            context: context,
-            builder: (ctx) => SafeArea(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ListTile(
-                    leading: const Icon(Icons.check_box_outlined),
-                    title: const Text('Select'),
-                    subtitle: const Text('Select multiple sources'),
-                    onTap: () => Navigator.of(ctx).pop('select'),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.edit_outlined),
-                    title: const Text('Edit Source'),
-                    subtitle: const Text(
-                      'Update URL, display name, or languages',
-                    ),
-                    onTap: () => Navigator.of(ctx).pop('edit'),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.drive_file_move_outlined),
-                    title: const Text('Move to Group'),
-                    subtitle: Text(
-                      _groupMap[src.id]?.isNotEmpty == true
-                          ? 'Current: ${_groupMap[src.id]}'
-                          : 'Current: Ungrouped',
-                    ),
-                    onTap: () => Navigator.of(ctx).pop('group'),
-                  ),
-                  ListTile(
-                    leading: Icon(
-                      incognito ? Icons.visibility : Icons.visibility_off,
-                      color: Colors.purpleAccent,
-                    ),
-                    title: Text(
-                      incognito
-                          ? 'Disable Incognito Mode'
-                          : 'Enable Incognito Mode',
-                    ),
-                    subtitle: const Text(
-                      'Do not save bookmarks or history for this source',
-                    ),
-                    onTap: () => Navigator.of(ctx).pop('incognito'),
-                  ),
-                  ListTile(
-                    leading: const Icon(
-                      Icons.delete_outline,
-                      color: Colors.redAccent,
-                    ),
-                    title: const Text('Remove Source'),
-                    onTap: () => Navigator.of(ctx).pop('remove'),
-                  ),
-                ],
-              ),
-            ),
-          );
-          if (action == 'select') {
-            _toggleSelect(src.id);
-          } else if (action == 'edit') {
-            await _showEditSourceDialog(src);
-          } else if (action == 'group' && mounted) {
-            final res = await showPickGroupSheet(
-              context,
-              namespace: 'sources',
-              groups: _groups,
-              currentGroup: _groupMap[src.id],
-            );
-            if (res.picked) {
-              await LocalDb.instance.setItemGroup(
-                'sources',
-                src.id,
-                res.group,
-              );
-              if (_groupMode == 'none' && res.group != null) {
-                await LocalDb.instance.setSetting(
-                  'sources_group_mode',
-                  'custom',
-                );
-              }
-              await _load();
-            }
-          } else if (action == 'incognito') {
-            await LocalDb.instance.setSourceIncognito(src.id, !incognito);
-            await _load();
-          } else if (action == 'remove' && mounted) {
-            final confirmed = await showDialog<bool>(
-              context: context,
-              builder: (ctx) => AlertDialog(
-                title: const Text('Remove Source?'),
-                content: Text('Remove ${src.name} from installed sources?'),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.of(ctx).pop(false),
-                    child: const Text('Cancel'),
-                  ),
-                  FilledButton(
-                    onPressed: () => Navigator.of(ctx).pop(true),
-                    child: const Text('Remove'),
-                  ),
-                ],
-              ),
-            );
-            if (confirmed == true) {
-              await ApiClient.instance.removeSource(src.id);
-              await _load();
-            }
-          }
-        },
-      ),
+  Widget _buildCard(SourceStatusInfo src) {
+    return SourceCard(
+      source: src,
+      incognito: _incognitoIds.contains(src.id),
+      selecting: _selecting,
+      selected: _selectedIds.contains(src.id),
+      groups: _groups,
+      currentGroup: _groupMap[src.id],
+      groupMode: _groupMode,
+      onToggleSelect: () => _toggleSelect(src.id),
+      onReload: _load,
     );
   }
 
@@ -644,7 +340,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
         child: ListView.builder(
           padding: const EdgeInsets.all(12),
           itemCount: list.length,
-          itemBuilder: (context, idx) => _buildSourceCard(list[idx]),
+          itemBuilder: (context, idx) => _buildCard(list[idx]),
         ),
       );
     }
@@ -705,7 +401,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
               style: const TextStyle(fontWeight: FontWeight.w600),
             ),
             children: [
-              for (final src in entry.value) _buildSourceCard(src),
+              for (final src in entry.value) _buildCard(src),
             ],
           );
         },
