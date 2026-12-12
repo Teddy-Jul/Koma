@@ -1,10 +1,12 @@
 use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::{
     extract::{Query, State},
     http::{HeaderMap, StatusCode},
     Json,
 };
+use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
@@ -24,15 +26,33 @@ pub struct SubscriptionItem {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DeviceSubscription {
     pub device_id: String,
+    #[serde(default)]
     pub notify_url: String,
+    #[serde(default)]
+    pub fcm_token: Option<String>,
+    #[serde(default)]
+    pub blocked_urls: Vec<String>,
     pub items: Vec<SubscriptionItem>,
 }
 
 #[derive(Deserialize)]
 pub struct SyncSubscriptionsRequest {
     pub device_id: String,
+    #[serde(default)]
     pub notify_url: String,
+    #[serde(default)]
+    pub fcm_token: Option<String>,
     pub items: Vec<SubscriptionItem>,
+}
+
+#[derive(Deserialize)]
+pub struct BlockedQuery {
+    pub device_id: String,
+}
+
+#[derive(Serialize)]
+pub struct BlockedUrlsResponse {
+    pub blocked_urls: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -71,6 +91,7 @@ pub struct SubscriptionStatusResponse {
 #[derive(Default)]
 pub struct SubscriptionStore {
     devices: RwLock<HashMap<String, DeviceSubscription>>,
+    fcm_access_cache: RwLock<Option<(String, u64)>>,
 }
 
 impl SubscriptionStore {
@@ -78,13 +99,23 @@ impl SubscriptionStore {
         Self::default()
     }
 
-    pub async fn upsert(&self, client: &reqwest::Client, sub: DeviceSubscription) {
-        let remove = sub.items.is_empty() || sub.notify_url.trim().is_empty();
+    pub async fn upsert(&self, client: &reqwest::Client, mut sub: DeviceSubscription) {
+        let has_fcm = sub
+            .fcm_token
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        let remove = sub.items.is_empty() || (sub.notify_url.trim().is_empty() && !has_fcm);
         {
             let mut map = self.devices.write().await;
             if remove {
                 map.remove(&sub.device_id);
             } else {
+                if sub.blocked_urls.is_empty() {
+                    if let Some(prev) = map.get(&sub.device_id) {
+                        sub.blocked_urls = prev.blocked_urls.clone();
+                    }
+                }
                 map.insert(sub.device_id.clone(), sub.clone());
             }
         }
@@ -128,6 +159,30 @@ impl SubscriptionStore {
                     }
                 }
                 Some(dev.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(dev) = updated_dev {
+            turso_upsert_device(client, &dev).await;
+        }
+    }
+
+    pub async fn set_blocked_urls(
+        &self,
+        client: &reqwest::Client,
+        device_id: &str,
+        blocked_urls: Vec<String>,
+    ) {
+        let updated_dev = {
+            let mut map = self.devices.write().await;
+            if let Some(dev) = map.get_mut(device_id) {
+                if dev.blocked_urls != blocked_urls {
+                    dev.blocked_urls = blocked_urls;
+                    Some(dev.clone())
+                } else {
+                    None
+                }
             } else {
                 None
             }
@@ -270,6 +325,10 @@ pub async fn sync_subscriptions(
         }
     }
     let count = valid_items.len();
+    let fcm_token = req
+        .fcm_token
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     state
         .subscriptions
         .upsert(
@@ -277,6 +336,8 @@ pub async fn sync_subscriptions(
             DeviceSubscription {
                 device_id,
                 notify_url,
+                fcm_token,
+                blocked_urls: Vec::new(),
                 items: valid_items,
             },
         )
@@ -369,6 +430,134 @@ fn extract_chapter_from_href(href: &str) -> Option<f64> {
     None
 }
 
+#[derive(Deserialize)]
+struct ServiceAccountCreds {
+    project_id: String,
+    private_key: String,
+    client_email: String,
+    #[serde(default = "default_token_uri")]
+    token_uri: String,
+}
+
+fn default_token_uri() -> String {
+    "https://oauth2.googleapis.com/token".to_string()
+}
+
+#[derive(Serialize)]
+struct JwtClaims<'a> {
+    iss: &'a str,
+    scope: &'a str,
+    aud: &'a str,
+    iat: u64,
+    exp: u64,
+}
+
+async fn get_fcm_access_token(
+    store: &SubscriptionStore,
+    client: &reqwest::Client,
+    creds: &ServiceAccountCreds,
+) -> Option<String> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    {
+        let cache = store.fcm_access_cache.read().await;
+        if let Some((tok, exp)) = cache.as_ref() {
+            if *exp > now + 120 {
+                return Some(tok.clone());
+            }
+        }
+    }
+    let key = EncodingKey::from_rsa_pem(creds.private_key.as_bytes()).ok()?;
+    let claims = JwtClaims {
+        iss: &creds.client_email,
+        scope: "https://www.googleapis.com/auth/firebase.messaging",
+        aud: &creds.token_uri,
+        iat: now,
+        exp: now + 3600,
+    };
+    let assertion = encode(&Header::new(Algorithm::RS256), &claims, &key).ok()?;
+    let res = client
+        .post(&creds.token_uri)
+        .form(&[
+            ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
+            ("assertion", assertion.as_str()),
+        ])
+        .send()
+        .await
+        .ok()?;
+    if !res.status().is_success() {
+        return None;
+    }
+    let json = res.json::<serde_json::Value>().await.ok()?;
+    let token = json.get("access_token")?.as_str()?.to_string();
+    let expires_in = json.get("expires_in").and_then(|v| v.as_u64()).unwrap_or(3600);
+    let mut cache = store.fcm_access_cache.write().await;
+    *cache = Some((token.clone(), now + expires_in));
+    Some(token)
+}
+
+async fn send_fcm_notification(
+    store: &SubscriptionStore,
+    client: &reqwest::Client,
+    fcm_token: &str,
+    item: &SubscriptionItem,
+    new_chapter: f64,
+) -> bool {
+    let Ok(raw_creds) = std::env::var("FCM_SERVICE_ACCOUNT_JSON") else {
+        return false;
+    };
+    let Ok(creds) = serde_json::from_str::<ServiceAccountCreds>(raw_creds.trim()) else {
+        return false;
+    };
+    let Some(access_token) = get_fcm_access_token(store, client, &creds).await else {
+        return false;
+    };
+    let ch_label = if (new_chapter - new_chapter.round()).abs() < f64::EPSILON {
+        format!("{}", new_chapter as i64)
+    } else {
+        format!("{new_chapter}")
+    };
+    let endpoint = format!(
+        "https://fcm.googleapis.com/v1/projects/{}/messages:send",
+        creds.project_id
+    );
+    let body = serde_json::json!({
+        "message": {
+            "token": fcm_token,
+            "notification": {
+                "title": format!("New Chapter: {}", item.title),
+                "body": format!("Chapter {ch_label} is now available"),
+            },
+            "data": {
+                "source_id": item.source_id,
+                "manga_id": item.manga_id,
+                "title": item.title,
+                "chapter": ch_label,
+            }
+        }
+    });
+    client
+        .post(&endpoint)
+        .bearer_auth(access_token)
+        .json(&body)
+        .send()
+        .await
+        .map(|r| r.status().is_success())
+        .unwrap_or(false)
+}
+
+pub async fn get_blocked_urls(
+    State(state): State<AppState>,
+    Query(query): Query<BlockedQuery>,
+) -> Json<BlockedUrlsResponse> {
+    let snapshot = state.subscriptions.snapshot(&state.client).await;
+    let blocked_urls = snapshot
+        .into_iter()
+        .find(|d| d.device_id == query.device_id.trim())
+        .map(|d| d.blocked_urls)
+        .unwrap_or_default();
+    Json(BlockedUrlsResponse { blocked_urls })
+}
+
 async fn send_push_notification(
     client: &reqwest::Client,
     notify_url: &str,
@@ -450,6 +639,7 @@ pub async fn cron_check_updates(
     let mut details = Vec::new();
 
     for dev in snapshot {
+        let mut dev_blocked = Vec::new();
         for item in dev.items {
             if validate_external_url(&item.detail_url).is_err() {
                 continue;
@@ -477,6 +667,9 @@ pub async fn cron_check_updates(
                 continue;
             };
             let status_code = res.status().as_u16();
+            if status_code == 403 {
+                dev_blocked.push(item.detail_url.clone());
+            }
             if !res.status().is_success() {
                 details.push(CronItemResult {
                     title: item.title.clone(),
@@ -517,9 +710,19 @@ pub async fn cron_check_updates(
                         .subscriptions
                         .update_chapter(&state.client, &dev.device_id, &item.detail_url, latest)
                         .await;
-                    if send_push_notification(&state.client, &dev.notify_url, &item.title, latest)
-                        .await
-                    {
+                    let fcm_sent = if let Some(tok) = dev.fcm_token.as_deref() {
+                        send_fcm_notification(&state.subscriptions, &state.client, tok, &item, latest)
+                            .await
+                    } else {
+                        false
+                    };
+                    let url_sent = if !dev.notify_url.trim().is_empty() {
+                        send_push_notification(&state.client, &dev.notify_url, &item.title, latest)
+                            .await
+                    } else {
+                        false
+                    };
+                    if fcm_sent || url_sent {
                         notified += 1;
                         did_notify = true;
                     }
@@ -537,6 +740,10 @@ pub async fn cron_check_updates(
                 notified: did_notify,
             });
         }
+        state
+            .subscriptions
+            .set_blocked_urls(&state.client, &dev.device_id, dev_blocked)
+            .await;
     }
 
     Ok(Json(CronCheckResponse {

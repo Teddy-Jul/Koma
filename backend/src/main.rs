@@ -453,6 +453,7 @@ async fn main() {
         .route("/api/proxy/image", get(proxy::proxy_image))
         .route("/api/subscriptions/sync", post(notifications::sync_subscriptions))
         .route("/api/subscriptions/status", get(notifications::subscription_status))
+        .route("/api/subscriptions/blocked", get(notifications::get_blocked_urls))
         .route(
             "/api/cron/check-updates",
             get(notifications::cron_check_updates).post(notifications::cron_check_updates),
