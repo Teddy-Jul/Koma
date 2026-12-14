@@ -323,7 +323,7 @@ extension _CustomSourceParsers on CustomSiteSource {
           card.attributes['href'] ?? card.querySelector(linkSel)?.attributes['href'];
       if (href != null &&
           RegExp(
-            r'/(?:category|categories|genre|genres|tag|tags|katalog-komik|daftar-komik|pustaka|about|contact|privacy|terms|dmca|faq|login|register)/|/content/?$',
+            r'/(?:category|categories|genre|genres|tag|tags|katalog-komik|daftar-komik|pustaka|about|contact|privacy|terms|dmca|faq|login|register|popular|trending|top-rated|most-viewed|bookmarks?|history|schedule|jadwal|list-komik|daftar-isi)/|/content/?$',
             caseSensitive: false,
           ).hasMatch(href)) {
         continue;
@@ -362,6 +362,12 @@ extension _CustomSourceParsers on CustomSiteSource {
         'webtoon',
         'webtoons',
         'popular',
+        'popular manga',
+        'most popular',
+        'trending',
+        'top rated',
+        'new releases',
+        'latest updates',
         'genres',
         'genre',
         'ranking',
@@ -406,6 +412,14 @@ extension _CustomSourceParsers on CustomSiteSource {
         'telegram',
         'donate',
         'komik',
+        'manga',
+        'manhwa',
+        'manhua',
+        'doujinshi',
+        'oneshot',
+        'novel',
+        'comic',
+        'comics',
       };
       var title = '';
       for (final el in card.querySelectorAll(titleSel)) {
@@ -1192,7 +1206,8 @@ extension _CustomSourceParsers on CustomSiteSource {
         final label = '${a.text} ${uri.query}'.toLowerCase();
         if (RegExp(r'pop|view|hot|rating|top|follow').hasMatch(label)) {
           _discoveredSortUrls.putIfAbsent('Most Popular', () => pathWithQuery);
-        } else if (RegExp(r'latest|newest|update').hasMatch(label)) {
+        } else if (RegExp(r'latest|newest|\bnew\b|update|recent|terbaru')
+            .hasMatch(label)) {
           _discoveredSortUrls.putIfAbsent('Last Updated', () => pathWithQuery);
         } else if (RegExp(r'\ba-z\b|alphabet|title').hasMatch(label)) {
           _discoveredSortUrls.putIfAbsent('A-Z', () => pathWithQuery);
@@ -1201,7 +1216,7 @@ extension _CustomSourceParsers on CustomSiteSource {
     }
     if (_discoveredTypeUrls.length < 3) {
       for (final a in doc.querySelectorAll(
-        'a[href*="type="], a[href*="tipe="], a[href*="format="], a[href*="/type/"], a[href*="/tipe/"], a[href*="/latest/"], a[href*="/manga/"], a[href*="/manhwa/"], a[href*="/manhua/"]',
+        'a[href*="type="], a[href*="type["], a[href*="type%5B"], a[href*="type%5b"], a[href*="tipe="], a[href*="format="], a[href*="/type/"], a[href*="/tipe/"], a[href*="/latest/"], a[href*="/manga/"], a[href*="/manhwa/"], a[href*="/manhua/"]',
       )) {
         final href = (a.attributes['href'] ?? '').trim();
         if (href.isEmpty || !_isSameHostOrRelative(href)) continue;
@@ -1216,19 +1231,56 @@ extension _CustomSourceParsers on CustomSiteSource {
         final pathLower = pathWithQuery.toLowerCase();
         if (textLower == 'manga' ||
             textLower == 'komik manga' ||
-            RegExp(r'(?:type|tipe|format)=manga(?:&|$)').hasMatch(pathLower) ||
+            RegExp(r'(?:type|tipe|format)(?:\[\d*\]|%5b\d*%5d)?=manga(?:&|$)')
+                .hasMatch(pathLower) ||
             RegExp(r'(?:^|/)(?:type|tipe|format)/manga/?$').hasMatch(pathLower)) {
           _discoveredTypeUrls.putIfAbsent('Manga', () => pathWithQuery);
         } else if (textLower == 'manhwa' ||
             textLower == 'komik manhwa' ||
-            RegExp(r'(?:type|tipe|format)=manhwa(?:&|$)').hasMatch(pathLower) ||
-            RegExp(r'(?:^|/)(?:type|tipe|format)/manhwa/?$').hasMatch(pathLower)) {
+            RegExp(r'(?:type|tipe|format)(?:\[\d*\]|%5b\d*%5d)?=manhwa(?:&|$)')
+                .hasMatch(pathLower) ||
+            RegExp(r'(?:^|/)(?:type|tipe|format)/manhwa/?$')
+                .hasMatch(pathLower)) {
           _discoveredTypeUrls.putIfAbsent('Manhwa', () => pathWithQuery);
         } else if (textLower == 'manhua' ||
             textLower == 'komik manhua' ||
-            RegExp(r'(?:type|tipe|format)=manhua(?:&|$)').hasMatch(pathLower) ||
-            RegExp(r'(?:^|/)(?:type|tipe|format)/manhua/?$').hasMatch(pathLower)) {
+            RegExp(r'(?:type|tipe|format)(?:\[\d*\]|%5b\d*%5d)?=manhua(?:&|$)')
+                .hasMatch(pathLower) ||
+            RegExp(r'(?:^|/)(?:type|tipe|format)/manhua/?$')
+                .hasMatch(pathLower)) {
           _discoveredTypeUrls.putIfAbsent('Manhua', () => pathWithQuery);
+        }
+      }
+      if (_discoveredTypeUrls.length < 3) {
+        final basePath = (config.selectors['latestPath'] ?? '')
+            .replaceFirst(RegExp(r'^/+'), '')
+            .split('?')
+            .first;
+        final prefix = basePath.isNotEmpty
+            ? basePath
+            : (config.preset == SitePreset.mangaStream ||
+                    config.preset == SitePreset.madara
+                ? 'manga'
+                : '');
+        for (final el in doc.querySelectorAll(
+          'input[name*="type"][value], select[name*="type"] option[value]',
+        )) {
+          final val = (el.attributes['value'] ?? '').trim();
+          final valLower = val.toLowerCase();
+          final inputName =
+              (el.attributes['name'] ?? el.parent?.attributes['name'] ?? 'type')
+                  .trim();
+          final param = inputName.endsWith('[]')
+              ? '${inputName.substring(0, inputName.length - 2)}%5B0%5D'
+              : inputName;
+          final query = '$prefix?$param=${Uri.encodeQueryComponent(val)}';
+          if (valLower == 'manga') {
+            _discoveredTypeUrls.putIfAbsent('Manga', () => query);
+          } else if (valLower == 'manhwa') {
+            _discoveredTypeUrls.putIfAbsent('Manhwa', () => query);
+          } else if (valLower == 'manhua') {
+            _discoveredTypeUrls.putIfAbsent('Manhua', () => query);
+          }
         }
       }
     }

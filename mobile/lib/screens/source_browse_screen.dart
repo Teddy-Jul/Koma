@@ -34,6 +34,7 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
   int _enrichGen = 0;
   int _autoLoadAttempts = 0;
   String? _error;
+  String? _warningBanner;
 
   @override
   void initState() {
@@ -86,6 +87,7 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
       setState(() {
         _loading = true;
         _error = null;
+        _warningBanner = null;
         _page = 1;
         _hasMore = true;
         _autoLoadAttempts = 0;
@@ -104,6 +106,9 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
           _items = res.items;
           _error = res.warnings.isNotEmpty && res.items.isEmpty
               ? res.warnings.join('\n')
+              : null;
+          _warningBanner = res.warnings.isNotEmpty && res.items.isNotEmpty
+              ? res.warnings.first
               : null;
           _loading = false;
           _hasMore = res.items.isNotEmpty;
@@ -262,33 +267,25 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
         } on CloudflareChallengeException catch (ce) {
           qIdx = queue.length;
           if (mounted && gen == _enrichGen) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(ce.message),
-                action: SnackBarAction(
-                  label: 'Open in WebView',
-                  onPressed: () async {
-                    await Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => WebViewScreen(
-                          url: widget.source.baseUrl,
-                          title: widget.source.name,
-                        ),
-                      ),
-                    );
-                    ApiClient.instance.clearCacheForSource(widget.source.id);
-                    _load(forceRefresh: true);
-                  },
-                ),
-              ),
-            );
+            setState(() => _warningBanner = ce.message);
           }
           return;
-        } catch (_) {}
+        } catch (e) {
+          final msg = e.toString();
+          if (msg.contains('429') || msg.toLowerCase().contains('rate limit')) {
+            qIdx = queue.length;
+            if (mounted && gen == _enrichGen) {
+              setState(() => _warningBanner =
+                  'Rate limited by site (429). Wait a moment before refreshing.');
+            }
+            return;
+          }
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 350));
       }
     }
 
-    Future.wait(List.generate(2, (_) => runWorker())).ignore();
+    runWorker().ignore();
   }
 
   Future<void> _cycleLayout() async {
@@ -463,6 +460,34 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
               }).toList(),
             ),
           ),
+          if (_warningBanner != null && _error == null)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: Colors.amber.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: Colors.amber.withValues(alpha: 0.4)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.warning_amber_rounded,
+                      size: 18, color: Colors.amber),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _warningBanner!,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: _openWebView,
+                    child: const Text('WebView'),
+                  ),
+                ],
+              ),
+            ),
           Expanded(
             child: RefreshIndicator(
               onRefresh: () => _load(forceRefresh: true),

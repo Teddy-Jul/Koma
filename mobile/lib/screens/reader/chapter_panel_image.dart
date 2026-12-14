@@ -23,12 +23,23 @@ class ChapterPanelImage extends StatefulWidget {
 
 class _ChapterPanelImageState extends State<ChapterPanelImage> {
   int _retryCount = 0;
+  bool _autoRetried = false;
 
   Future<void> _retry() async {
     await CachedNetworkImage.evictFromCache(widget.url);
     if (mounted) {
       setState(() => _retryCount++);
     }
+  }
+
+  void _scheduleAutoRetry() {
+    if (_autoRetried) return;
+    _autoRetried = true;
+    Future<void>.delayed(const Duration(milliseconds: 650), () {
+      if (mounted) {
+        _retry();
+      }
+    });
   }
 
   @override
@@ -54,33 +65,42 @@ class _ChapterPanelImageState extends State<ChapterPanelImage> {
           ),
         ),
       ),
-      errorWidget: (_, __, ___) => Container(
-        height: widget.vertical ? 260 : 240,
-        width: double.infinity,
-        margin: const EdgeInsets.symmetric(vertical: 4),
-        padding: const EdgeInsets.all(16),
-        color: Colors.grey.shade900,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(Icons.broken_image, color: Colors.white54, size: 36),
-            const SizedBox(height: 8),
-            Text(
-              'Panel ${widget.panelNumber} failed to load',
-              style: const TextStyle(
-                color: Colors.white70,
-                fontWeight: FontWeight.w600,
+      errorWidget: (_, __, ___) {
+        if (!_autoRetried) {
+          _scheduleAutoRetry();
+          return SizedBox(
+            height: widget.vertical ? 260 : 240,
+            child: const Center(child: CircularProgressIndicator()),
+          );
+        }
+        return Container(
+          height: widget.vertical ? 260 : 240,
+          width: double.infinity,
+          margin: const EdgeInsets.symmetric(vertical: 4),
+          padding: const EdgeInsets.all(16),
+          color: Colors.grey.shade900,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Icon(Icons.broken_image, color: Colors.white54, size: 36),
+              const SizedBox(height: 8),
+              Text(
+                'Panel ${widget.panelNumber} failed to load',
+                style: const TextStyle(
+                  color: Colors.white70,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
-            ),
-            const SizedBox(height: 10),
-            FilledButton.icon(
-              onPressed: _retry,
-              icon: const Icon(Icons.refresh, size: 18),
-              label: const Text('Retry'),
-            ),
-          ],
-        ),
-      ),
+              const SizedBox(height: 10),
+              FilledButton.icon(
+                onPressed: _retry,
+                icon: const Icon(Icons.refresh, size: 18),
+                label: const Text('Retry'),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }
