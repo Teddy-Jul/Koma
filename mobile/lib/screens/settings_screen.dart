@@ -31,7 +31,7 @@ class SettingsScreen extends StatelessWidget {
             child: ListTile(
               leading: Icon(Icons.info_outline),
               title: Text('Koma'),
-              subtitle: Text('Version 1.0.1'),
+              subtitle: Text('Version 1.0.8'),
             ),
           ),
         ],
