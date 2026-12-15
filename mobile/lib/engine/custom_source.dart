@@ -559,9 +559,11 @@ class CustomSiteSource extends MangaSource {
     }
     final clean = mangaId.replaceAll(RegExp(r'^/+|/+$'), '');
     final detailPath = config.selectors['detailPath'];
+    final extDetailUrl = _resolveExtensionTemplateUrl('detail', id: clean);
     final candidates = clean == '__site__'
         ? <String>[_base]
         : <String>[
+            if (extDetailUrl != null) extDetailUrl,
             if (_resolvedDetailUrls[clean] != null) _resolvedDetailUrls[clean]!,
             if (clean.contains('/')) ...[
               '$_base/$clean',
@@ -717,11 +719,21 @@ class CustomSiteSource extends MangaSource {
         break;
       }
     }
-    var desc = _extractCleanSynopsis(doc);
+    var desc = config.selectors['synopsis'] != null
+        ? (doc
+                .querySelectorAll(config.selectors['synopsis']!)
+                .map((e) => e.text.replaceAll(RegExp(r'\s+'), ' ').trim())
+                .where((s) => s.isNotEmpty)
+                .join('\n\n')
+                .trim())
+        : '';
+    if (desc.isEmpty) {
+      desc = _extractCleanSynopsis(doc);
+    }
+    final genreSelector = config.selectors['genres'] ??
+        '.mgen a, .genres-content a, ul.genre li a, .genre a, .genres a, .tags a, .tag a, .theme a, .themes a, .genre-chip, .genre-list span, a[href*="/genre/"], a[href*="/genres/"], a[href*="/tag/"], a[href*="/tags/"], a[href*="/theme/"], a[href*="/themes/"], a[href*="genre="]';
     var genres = doc
-        .querySelectorAll(
-          '.mgen a, .genres-content a, ul.genre li a, .genre a, .genres a, .tags a, .tag a, .theme a, .themes a, .genre-chip, .genre-list span, a[href*="/genre/"], a[href*="/genres/"], a[href*="/tag/"], a[href*="/tags/"], a[href*="/theme/"], a[href*="/themes/"], a[href*="genre="]',
-        )
+        .querySelectorAll(genreSelector)
         .map((e) => e.text.trim())
         .where((s) => s.isNotEmpty && s.length < 40)
         .toSet()
@@ -1296,15 +1308,19 @@ class CustomSiteSource extends MangaSource {
       return _restApiGetChapterPages(chapterId, mangaId: mangaId);
     }
     final clean = chapterId.replaceAll(RegExp(r'^/+|/+$'), '');
-    final candidates = clean.contains('?')
-        ? <String>['$_base/$clean']
-        : <String>[
-            '$_base/$clean/',
-            '$_base/$clean',
-            if (!clean.startsWith('manga/')) '$_base/manga/$clean/',
-            if (mangaId != null && mangaId.isNotEmpty && !clean.contains('/'))
-              '$_base/manga/$mangaId/$clean/',
-          ];
+    final extPageUrl = _resolveExtensionTemplateUrl('page', id: clean);
+    final candidates = <String>[
+      if (extPageUrl != null) extPageUrl,
+      ...(clean.contains('?')
+          ? <String>['$_base/$clean']
+          : <String>[
+              '$_base/$clean/',
+              '$_base/$clean',
+              if (!clean.startsWith('manga/')) '$_base/manga/$clean/',
+              if (mangaId != null && mangaId.isNotEmpty && !clean.contains('/'))
+                '$_base/manga/$mangaId/$clean/',
+            ]),
+    ];
 
     String? body;
     String? loadedUrl;

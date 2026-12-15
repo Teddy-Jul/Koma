@@ -75,25 +75,31 @@ extension _CustomSourceBrowse on CustomSiteSource {
     final serverSortPath =
         activeSort != 'Default' ? _discoveredSortUrls[activeSort] : null;
     final customLatest = config.selectors['latestPath'];
+    final extTemplateUrl = activeSort == 'Popular'
+        ? (_resolveExtensionTemplateUrl('popular', page: page) ??
+            _resolveExtensionTemplateUrl('latest', page: page))
+        : _resolveExtensionTemplateUrl('latest', page: page);
     final url = (serverTypePath != null && serverTypePath.isNotEmpty)
         ? _buildCustomLatestUrl(serverTypePath, page)
         : (serverSortPath != null && serverSortPath.isNotEmpty)
             ? _buildCustomLatestUrl(serverSortPath, page)
-            : (customLatest != null &&
-                    customLatest.isNotEmpty &&
-                    config.preset != SitePreset.htmxArchive)
-                ? _buildCustomLatestUrl(customLatest, page)
-                : switch (config.preset) {
-                    SitePreset.htmxArchive => page <= 1
-                        ? '$_apiOrigin/manga/'
-                        : '$_apiOrigin/manga/page/$page/',
-                    SitePreset.mangaStream || SitePreset.madara =>
-                      page <= 1 ? '$_base/manga/' : '$_base/manga/page/$page/',
-                    SitePreset.inertia =>
-                      page <= 1 ? _base : '$_base/manga?page=$page',
-                    SitePreset.restApi || SitePreset.generic =>
-                      page <= 1 ? _base : '$_base/page/$page/',
-                  };
+            : (extTemplateUrl != null)
+                ? extTemplateUrl
+                : (customLatest != null &&
+                        customLatest.isNotEmpty &&
+                        config.preset != SitePreset.htmxArchive)
+                    ? _buildCustomLatestUrl(customLatest, page)
+                    : switch (config.preset) {
+                        SitePreset.htmxArchive => page <= 1
+                            ? '$_apiOrigin/manga/'
+                            : '$_apiOrigin/manga/page/$page/',
+                        SitePreset.mangaStream || SitePreset.madara =>
+                          page <= 1 ? '$_base/manga/' : '$_base/manga/page/$page/',
+                        SitePreset.inertia =>
+                          page <= 1 ? _base : '$_base/manga?page=$page',
+                        SitePreset.restApi || SitePreset.generic =>
+                          page <= 1 ? _base : '$_base/page/$page/',
+                      };
     List<MangaSummary> tagTypeIfActive(List<MangaSummary> list) {
       if (activeType == 'All' || serverTypePath == null) return list;
       return list
@@ -232,23 +238,26 @@ extension _CustomSourceBrowse on CustomSiteSource {
     }
     final encoded = Uri.encodeQueryComponent(query);
     final customSearch = config.selectors['searchPath'];
-    final url = (customSearch != null && customSearch.isNotEmpty)
-        ? _buildCustomSearchUrl(customSearch, encoded, page)
-        : config.preset == SitePreset.htmxArchive
-            ? (page <= 1
-                ? '$_apiOrigin/?post_type=manga&s=$encoded'
-                : '$_apiOrigin/page/$page/?post_type=manga&s=$encoded')
-            : switch (config.preset) {
-                SitePreset.madara => page <= 1
-                    ? '$_base/?s=$encoded&post_type=wp-manga'
-                    : '$_base/page/$page/?s=$encoded&post_type=wp-manga',
-                SitePreset.inertia => page <= 1
-                    ? '$_base/manga?search=$encoded'
-                    : '$_base/manga?search=$encoded&page=$page',
-                _ => page <= 1
-                    ? '$_base/?s=$encoded'
-                    : '$_base/page/$page/?s=$encoded',
-              };
+    final extSearchUrl =
+        _resolveExtensionTemplateUrl('search', page: page, query: query);
+    final url = extSearchUrl ??
+        ((customSearch != null && customSearch.isNotEmpty)
+            ? _buildCustomSearchUrl(customSearch, encoded, page)
+            : config.preset == SitePreset.htmxArchive
+                ? (page <= 1
+                    ? '$_apiOrigin/?post_type=manga&s=$encoded'
+                    : '$_apiOrigin/page/$page/?post_type=manga&s=$encoded')
+                : switch (config.preset) {
+                    SitePreset.madara => page <= 1
+                        ? '$_base/?s=$encoded&post_type=wp-manga'
+                        : '$_base/page/$page/?s=$encoded&post_type=wp-manga',
+                    SitePreset.inertia => page <= 1
+                        ? '$_base/manga?search=$encoded'
+                        : '$_base/manga?search=$encoded&page=$page',
+                    _ => page <= 1
+                        ? '$_base/?s=$encoded'
+                        : '$_base/page/$page/?s=$encoded',
+                  });
     try {
       final cards = _parseCards(await _fetchHtml(url));
       if (cards.isNotEmpty) return cards;

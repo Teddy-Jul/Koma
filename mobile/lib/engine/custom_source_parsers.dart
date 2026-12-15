@@ -313,8 +313,9 @@ extension _CustomSourceParsers on CustomSiteSource {
     cardSel = config.selectors['card'] ?? cardSel;
     linkSel = config.selectors['link'] ?? linkSel;
     titleSel = config.selectors['title'] ?? titleSel;
-    imgSel = config.selectors['image'] ?? imgSel;
-    chSel = config.selectors['chapter'] ?? chSel;
+    imgSel = config.selectors['cover'] ?? config.selectors['image'] ?? imgSel;
+    chSel = config.selectors['latestChapter'] ?? config.selectors['chapter'] ?? chSel;
+    final imgAttr = config.selectors['imageAttr'];
 
     final results = <MangaSummary>[];
     final seen = <String>{};
@@ -337,7 +338,8 @@ extension _CustomSourceParsers on CustomSiteSource {
 
       final img = card.querySelector(imgSel);
       final coverUrl = _normalizeUrl(
-        img?.attributes['data-src'] ??
+        (imgAttr != null && imgAttr.isNotEmpty ? img?.attributes[imgAttr] : null) ??
+            img?.attributes['data-src'] ??
             img?.attributes['data-lazy-src'] ??
             img?.attributes['src'],
       );
