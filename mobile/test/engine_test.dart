@@ -437,15 +437,29 @@ void main() {
   });
 
   test('SourceExtensionConfig.parseProtobufIndex decodes gzipped index.pb', () {
-    List<int> lenField(int fieldNum, List<int> payload) => [
-          (fieldNum << 3) | 2,
-          payload.length,
-          ...payload,
-        ];
+    List<int> lenField(int fieldNum, List<int> payload) {
+      final tag = (fieldNum << 3) | 2;
+      final out = <int>[];
+      var t = tag;
+      while (t >= 0x80) {
+        out.add((t & 0x7f) | 0x80);
+        t >>= 7;
+      }
+      out.add(t);
+      var l = payload.length;
+      while (l >= 0x80) {
+        out.add((l & 0x7f) | 0x80);
+        l >>= 7;
+      }
+      out.add(l);
+      out.addAll(payload);
+      return out;
+    }
+
     final srcMsg = [
-      ...lenField(1, utf8.encode('Proto Sample')),
-      ...lenField(2, utf8.encode('id')),
-      ...lenField(3, utf8.encode('777')),
+      (1 << 3) | 0, 123, // id = 123
+      ...lenField(2, utf8.encode('Proto Sample')),
+      ...lenField(3, utf8.encode('id')),
       ...lenField(4, utf8.encode('https://proto.example.com')),
     ];
     final extMsg = [
@@ -456,7 +470,8 @@ void main() {
       (7 << 3) | 0, 0, // nsfw = 0
       ...lenField(8, srcMsg),
     ];
-    final rootMsg = lenField(1, extMsg);
+    final extListMsg = lenField(1, extMsg);
+    final rootMsg = lenField(101, extListMsg);
     final gzBytes = Uint8List.fromList(gzip.encode(rootMsg));
 
     final parsed = SourceExtensionConfig.parseProtobufIndex(
@@ -464,7 +479,7 @@ void main() {
       repoBaseUrl: 'https://repo.example.com',
     );
     expect(parsed.length, 1);
-    expect(parsed.first.id, 'ext_777');
+    expect(parsed.first.id, 'ext_123');
     expect(parsed.first.name, 'Proto Sample');
     expect(parsed.first.baseUrl, 'https://proto.example.com');
     expect(parsed.first.langs, ['id']);

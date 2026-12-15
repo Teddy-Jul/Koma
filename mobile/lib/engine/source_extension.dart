@@ -251,21 +251,43 @@ class SourceExtensionConfig {
       bytes = rawBytes;
     }
 
-    final results = <SourceExtensionConfig>[];
-    final seenIds = <String>{};
+    final topFields = _readProtoFields(bytes);
+    // Modern index.pb wraps repeated Extension items (field 1) inside top-level field 101.
+    final extMessages = <Uint8List>[];
+    for (final tf in topFields) {
+      if (tf.fieldNumber == 101 && tf.bytes != null) {
+        for (final inner in _readProtoFields(tf.bytes!)) {
+          if (inner.fieldNumber == 1 && inner.bytes != null) {
+            extMessages.add(inner.bytes!);
+          }
+        }
+      }
+    }
+    if (extMessages.isEmpty) {
+      for (final tf in topFields) {
+        if (tf.fieldNumber == 1 && tf.bytes != null) {
+          extMessages.add(tf.bytes!);
+        }
+      }
+    }
 
-    for (final extField in _readProtoFields(bytes)) {
-      if (extField.fieldNumber != 1 || extField.bytes == null) continue;
+    final results = <SourceExtensionConfig>[];
+    final seenKeys = <String>{};
+
+    for (final extBytes in extMessages) {
       if (results.length >= maxEntries) break;
 
+      var extName = '';
       var pkg = '';
       var version = '1.0.0';
       var extLang = 'en';
       var nsfw = false;
       final subSources = <Uint8List>[];
 
-      for (final f in _readProtoFields(extField.bytes!)) {
+      for (final f in _readProtoFields(extBytes)) {
         switch (f.fieldNumber) {
+          case 1:
+            if (f.bytes != null) extName = utf8.decode(f.bytes!, allowMalformed: true).trim();
           case 2:
             if (f.bytes != null) pkg = utf8.decode(f.bytes!, allowMalformed: true).trim();
           case 4:
@@ -290,37 +312,58 @@ class SourceExtensionConfig {
         } catch (_) {}
       }
 
-      for (final srcBytes in subSources.take(25)) {
+      // Group multi-language sub-sources sharing the same (name, baseUrl).
+      final grouped = <String, ({String id, String name, String baseUrl, List<String> langs})>{};
+      for (final srcBytes in subSources) {
+        var srcId = '';
         var srcName = '';
         var srcLang = extLang;
-        var srcId = '';
         var baseUrl = '';
         for (final sf in _readProtoFields(srcBytes)) {
           switch (sf.fieldNumber) {
             case 1:
-              if (sf.bytes != null) srcName = utf8.decode(sf.bytes!, allowMalformed: true).trim();
-            case 2:
-              if (sf.bytes != null) srcLang = utf8.decode(sf.bytes!, allowMalformed: true).trim();
-            case 3:
-              if (sf.bytes != null) {
-                srcId = utf8.decode(sf.bytes!, allowMalformed: true).trim();
-              } else if (sf.varint != null) {
+              if (sf.varint != null) {
                 srcId = sf.varint.toString();
+              } else if (sf.bytes != null) {
+                srcId = utf8.decode(sf.bytes!, allowMalformed: true).trim();
               }
+            case 2:
+              if (sf.bytes != null) srcName = utf8.decode(sf.bytes!, allowMalformed: true).trim();
+            case 3:
+              if (sf.bytes != null) srcLang = utf8.decode(sf.bytes!, allowMalformed: true).trim();
             case 4:
               if (sf.bytes != null) baseUrl = utf8.decode(sf.bytes!, allowMalformed: true).trim();
           }
         }
-        if (srcName.isEmpty || baseUrl.isEmpty) continue;
-        final normalizedId = srcId.isNotEmpty ? 'ext_$srcId' : _deriveId(baseUrl);
-        if (!seenIds.add(normalizedId)) continue;
+        final resolvedName = srcName.isNotEmpty ? srcName : extName;
+        if (resolvedName.isEmpty || baseUrl.isEmpty) continue;
+        final cleanLang = srcLang.toLowerCase();
+        final groupKey = '${resolvedName.toLowerCase()}|${baseUrl.toLowerCase()}';
+        final existing = grouped[groupKey];
+        if (existing != null) {
+          if (cleanLang.isNotEmpty && !existing.langs.contains(cleanLang)) {
+            existing.langs.add(cleanLang);
+          }
+        } else {
+          grouped[groupKey] = (
+            id: srcId.isNotEmpty ? 'ext_$srcId' : _deriveId(baseUrl),
+            name: resolvedName,
+            baseUrl: baseUrl,
+            langs: [if (cleanLang.isNotEmpty) cleanLang else 'en'],
+          );
+        }
+      }
+
+      for (final entry in grouped.values) {
+        if (results.length >= maxEntries) break;
+        if (!seenKeys.add(entry.id)) continue;
         try {
           results.add(
             SourceExtensionConfig.fromJson({
-              'id': normalizedId,
-              'name': srcName,
-              'base_url': baseUrl,
-              'langs': [if (srcLang.isNotEmpty) srcLang else 'en'],
+              'id': entry.id,
+              'name': entry.name,
+              'base_url': entry.baseUrl,
+              'langs': entry.langs,
               'version': version.isNotEmpty ? version : '1.0.0',
               if (iconUrl != null) 'icon_url': iconUrl,
               'nsfw': nsfw,
