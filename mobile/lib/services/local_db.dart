@@ -39,7 +39,7 @@ class LocalDb {
       _db = await openDatabase(
         encPath,
         password: dbKey,
-        version: 4,
+        version: 5,
         onCreate: (db, version) async => _ensureTables(db),
         onUpgrade: (db, oldVersion, newVersion) async => _ensureTables(db),
       );
@@ -147,9 +147,21 @@ class LocalDb {
         base_url TEXT NOT NULL,
         langs TEXT NOT NULL,
         description TEXT NOT NULL,
-        preset TEXT NOT NULL
+        preset TEXT NOT NULL,
+        selectors_json TEXT,
+        version TEXT,
+        icon_url TEXT
       )
     ''');
+    for (final col in const [
+      'ALTER TABLE custom_sources ADD COLUMN selectors_json TEXT',
+      'ALTER TABLE custom_sources ADD COLUMN version TEXT',
+      'ALTER TABLE custom_sources ADD COLUMN icon_url TEXT',
+    ]) {
+      try {
+        await db.execute(col);
+      } catch (_) {}
+    }
 
     await db.execute('''
       CREATE TABLE IF NOT EXISTS read_chapters (
@@ -753,7 +765,17 @@ class LocalDb {
     );
     final customSources = pickRows(
       'custom_sources',
-      {'id', 'name', 'base_url', 'langs', 'description', 'preset'},
+      {
+        'id',
+        'name',
+        'base_url',
+        'langs',
+        'description',
+        'preset',
+        'selectors_json',
+        'version',
+        'icon_url',
+      },
       requiredStrings: ['id', 'name', 'base_url'],
     ).where((row) {
       try {

@@ -25,6 +25,8 @@ class CustomSourceConfig {
   final String description;
   final SitePreset preset;
   final Map<String, String> selectors;
+  final String? version;
+  final String? iconUrl;
 
   const CustomSourceConfig({
     required this.id,
@@ -34,6 +36,8 @@ class CustomSourceConfig {
     required this.description,
     required this.preset,
     this.selectors = const {},
+    this.version,
+    this.iconUrl,
   });
 
   Map<String, dynamic> toMap() => {
@@ -45,6 +49,9 @@ class CustomSourceConfig {
         'preset': selectors.isEmpty
             ? preset.name
             : '${preset.name}|${jsonEncode(selectors)}',
+        'selectors_json': selectors.isEmpty ? null : jsonEncode(selectors),
+        'version': version,
+        'icon_url': iconUrl,
       };
 
   factory CustomSourceConfig.fromMap(Map<String, dynamic> map) {
@@ -60,9 +67,13 @@ class CustomSourceConfig {
         ),
     };
     var parsedSelectors = <String, String>{};
-    if (parts.length > 1) {
+    final rawSelectorsJson = map['selectors_json'] as String?;
+    final selectorSource = (rawSelectorsJson != null && rawSelectorsJson.isNotEmpty)
+        ? rawSelectorsJson
+        : (parts.length > 1 ? parts.sublist(1).join('|') : '');
+    if (selectorSource.isNotEmpty) {
       try {
-        final decoded = jsonDecode(parts.sublist(1).join('|'));
+        final decoded = jsonDecode(selectorSource);
         if (decoded is Map) {
           parsedSelectors = decoded.map(
             (k, v) => MapEntry(k.toString(), v.toString()),
@@ -82,6 +93,8 @@ class CustomSourceConfig {
       description: map['description'] as String? ?? '',
       preset: preset,
       selectors: parsedSelectors,
+      version: map['version'] as String?,
+      iconUrl: map['icon_url'] as String?,
     );
   }
 
@@ -106,6 +119,8 @@ class CustomSourceConfig {
       description: json['description'] as String? ?? '',
       preset: preset,
       selectors: rawSel.map((k, v) => MapEntry(k, v.toString())),
+      version: json['version'] as String?,
+      iconUrl: json['icon_url'] as String?,
     );
   }
 }
