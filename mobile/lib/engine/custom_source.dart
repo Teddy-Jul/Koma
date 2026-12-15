@@ -746,12 +746,35 @@ class CustomSiteSource extends MangaSource {
     final chapters = <ChapterSummary>[];
     final seen = <String>{};
     final chapterSelector = config.selectors['chapterLink'] ??
-        "#chapterlist li a, .wp-manga-chapter a, #Daftar_Chapter td.judulseries a, .lchx a, .chapters a, .chapter-list a, .list-chapter a, a[href*='/chapter/'], a[href*='/chapter-'], a[href*='-chapter-'], a[href*='chapter-'], a[href*='/ch-'], a[href*='/ch/'], a[href*='episode_no=']";
+        "#chapterlist li a, #chapter_list a, .chapter_list a, .episodelist a, .listeps a, .eps_lst a, .eplister a, .bxcl a, .clstyle a, #daftar-chapter a, .eph-num a, .wp-manga-chapter a, #Daftar_Chapter td.judulseries a, .lchx a, .chapters a, .chapter-list a, .list-chapter a, a[href*='/chapter/'], a[href*='/chapter-'], a[href*='-chapter-'], a[href*='chapter-'], a[href*='/ch-'], a[href*='-ch-'], a[href*='/ch/'], a[href*='/baca/'], a[href*='/baca-'], a[href*='episode_no=']";
 
     void extractChaptersFromDoc(dynamic targetDoc, {String? langOverride}) {
+      final canonicalRaw = (targetDoc
+                  .querySelector('link[rel="canonical"]')
+                  ?.attributes['href'] ??
+              targetDoc
+                  .querySelector('meta[property="og:url"]')
+                  ?.attributes['content'] ??
+              '')
+          .toString()
+          .trim();
+      final canonicalHost = Uri.tryParse(canonicalRaw)
+          ?.host
+          .replaceFirst('www.', '')
+          .toLowerCase();
+
+      bool isAllowedChapterHref(String href) {
+        if (_isSameHostOrRelative(href)) return true;
+        if (canonicalHost == null || canonicalHost.isEmpty) return false;
+        final uri = Uri.tryParse(href.trim());
+        if (uri == null || !uri.hasScheme) return false;
+        final h = uri.host.replaceFirst('www.', '').toLowerCase();
+        return h == canonicalHost || h.endsWith('.$canonicalHost');
+      }
+
       for (final a in targetDoc.querySelectorAll(chapterSelector)) {
         final href = (a.attributes['href'] ?? '').trim();
-        if (!_isSameHostOrRelative(href) || _isNavOrAd(a)) continue;
+        if (!isAllowedChapterHref(href) || _isNavOrAd(a)) continue;
         final chId = _chapterPath(href);
         if (chId.isEmpty) continue;
         // Skip chapter links belonging to a different comic (e.g. recommendation cards)
@@ -897,9 +920,9 @@ class CustomSiteSource extends MangaSource {
     extractChaptersFromDoc(doc);
 
     // Check if static HTML already has a dedicated single-issue reader link
-    // before waiting on the slower WebView fallback.
+    // before waiting on the slower WebView fallback (generic/gallery sites only).
     ChapterSummary? staticSingleIssue;
-    if (chapters.isEmpty) {
+    if (chapters.isEmpty && config.preset == SitePreset.generic) {
       staticSingleIssue = SingleIssueService.instance.detectSingleIssueChapter(
         doc: doc,
         cleanMangaId: clean,
@@ -1041,7 +1064,8 @@ class CustomSiteSource extends MangaSource {
     sortChapters();
 
     // Single-issue / gallery fallback (isolated in SingleIssueService).
-    if (chapters.isEmpty) {
+    // Never run on multi-chapter series presets (mangaStream, madara, etc.).
+    if (chapters.isEmpty && config.preset == SitePreset.generic) {
       final singleIssue = SingleIssueService.instance.detectSingleIssueChapter(
         doc: effectiveDoc,
         cleanMangaId: clean,

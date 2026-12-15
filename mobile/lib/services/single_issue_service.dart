@@ -302,10 +302,19 @@ class SingleIssueService {
         loadedDetailUrl != null ? _extractPath(loadedDetailUrl) : cleanMangaId;
     if (singleIssueId.isEmpty) return null;
 
+    final isSeriesDetailPage = doc.querySelector(
+          '#chapterlist, .chapterlist, #chapter_list, .chapter_list, .listeps, .eps_lst, .eplister, .wp-manga-chapter, #Daftar_Chapter, .tsinfo, .infox, .post-content_item',
+        ) !=
+        null;
+
+    const readerOnlySelector =
+        '#readerarea img, .reading-content img, #Baca_Komik img, #chimg-auh img, #_imageList img, .viewer_img img';
     final pageSel = pageImageSelector ??
-        '#readerarea img, .reading-content img, #Baca_Komik img, #chimg-auh img, #_imageList img, .viewer_img img, main img, article img';
+        (isSeriesDetailPage
+            ? readerOnlySelector
+            : '$readerOnlySelector, main img, article img');
     var directPanels = _extractPageImgs(doc.querySelectorAll(pageSel), baseUrl);
-    if (directPanels.isEmpty) {
+    if (directPanels.isEmpty && !isSeriesDetailPage) {
       directPanels = _extractPageImgs(doc.querySelectorAll('body img'), baseUrl);
     }
     directPanels = directPanels.where((u) {

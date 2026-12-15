@@ -2,11 +2,13 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:html/parser.dart' as html_parser;
 import 'package:komik_reader/engine/compare.dart';
 import 'package:komik_reader/engine/security.dart';
 import 'package:komik_reader/models/manga.dart';
 import 'package:komik_reader/services/app_logger.dart';
 import 'package:komik_reader/services/backup_service.dart';
+import 'package:komik_reader/services/single_issue_service.dart';
 
 void main() {
   test('mergeAndCompare picks the source with more chapters', () {
@@ -293,5 +295,50 @@ void main() {
       () => BackupCrypto.decryptEnvelope(envelope, 'pass-123'),
       throwsFormatException,
     );
+  });
+
+  test('SingleIssueService ignores series detail page thumbnails', () {
+    final imgs = List.generate(
+      14,
+      (i) => '<img src="https://example.com/uploads/rec-$i.jpg" />',
+    ).join();
+    final doc = html_parser.parse('''
+      <html><body>
+        <main>
+          <div class="infox"><h1>Example Series</h1></div>
+          <div class="listeps"></div>
+          <div class="related">$imgs</div>
+        </main>
+      </body></html>
+    ''');
+    final detected = SingleIssueService.instance.detectSingleIssueChapter(
+      doc: doc,
+      cleanMangaId: 'example-series',
+      loadedDetailUrl: 'https://example.com/komik/example-series/',
+      baseUrl: 'https://example.com',
+      defaultLang: 'id',
+    );
+    expect(detected, isNull);
+  });
+
+  test('SingleIssueService detects direct panels inside reader container', () {
+    final doc = html_parser.parse('''
+      <html><body>
+        <div id="readerarea">
+          <img src="https://example.com/pages/01.jpg" />
+          <img src="https://example.com/pages/02.jpg" />
+          <img src="https://example.com/pages/03.jpg" />
+        </div>
+      </body></html>
+    ''');
+    final detected = SingleIssueService.instance.detectSingleIssueChapter(
+      doc: doc,
+      cleanMangaId: 'oneshot-sample',
+      loadedDetailUrl: 'https://example.com/oneshot-sample/',
+      baseUrl: 'https://example.com',
+      defaultLang: 'en',
+    );
+    expect(detected, isNotNull);
+    expect(detected!.title, 'Single Issue (3 pages)');
   });
 }

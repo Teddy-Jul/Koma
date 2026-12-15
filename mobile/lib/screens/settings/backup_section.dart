@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../services/api_client.dart';
 import '../../services/backup_service.dart';
+import '../../services/source_catalog_service.dart';
 import 'settings_section_card.dart';
 
 class BackupSection extends StatefulWidget {
@@ -164,11 +165,12 @@ class _BackupSectionState extends State<BackupSection> {
       );
       if (counts != null) {
         ApiClient.instance.langsRevision.value++;
+        SourceCatalogService.instance.sourcesRevision.value++;
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Restored ${counts['bookmarks']} bookmarks, ${counts['history']} history, ${counts['read_chapters']} read chapters',
+              'Restored ${counts['bookmarks']} bookmarks, ${counts['history']} history, ${counts['read_chapters']} read chapters, ${counts['custom_sources'] ?? 0} sources',
             ),
           ),
         );
@@ -193,7 +195,7 @@ class _BackupSectionState extends State<BackupSection> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'Saves bookmarks, history, read chapters, sources, and settings to your phone (keeps latest 5 files).',
+              'Saves library, history, read chapters, sources, Render URL, and settings to your phone (keeps latest 5 files).',
               style: TextStyle(fontSize: 12, color: Colors.white70),
             ),
             const SizedBox(height: 12),

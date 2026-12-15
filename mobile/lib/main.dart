@@ -13,10 +13,15 @@ import 'services/app_logger.dart';
 import 'services/backup_service.dart';
 import 'services/local_db.dart';
 import 'services/notification_service.dart';
+import 'services/privacy_service.dart';
 
 Future<void> main() async {
   runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
+
+    PaintingBinding.instance.imageCache.maximumSize = 80;
+    PaintingBinding.instance.imageCache.maximumSizeBytes = 64 * 1024 * 1024;
+    unawaited(PrivacyService.instance.pruneAppCache());
 
     // Clear previous session logs so Settings -> Logs starts fresh each launch
     await LocalDb.instance.clearLogs();

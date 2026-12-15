@@ -10,8 +10,10 @@ class PrivacySection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SettingsSectionCard(
-      child: ListTile(
-        leading: const Icon(Icons.cookie_outlined),
+      child: Column(
+        children: [
+          ListTile(
+            leading: const Icon(Icons.cookie_outlined),
         title: const Text('Clear Cookies & Session Cache'),
         subtitle: const Text(
           'Clear cookies for specific sources or exclude sources to keep',
@@ -188,6 +190,29 @@ class PrivacySection extends StatelessWidget {
             );
           }
         },
+      ),
+          const Divider(height: 1),
+          ListTile(
+            leading: const Icon(Icons.cleaning_services_outlined),
+            title: const Text('Clear Image & WebView Cache'),
+            subtitle: const Text(
+              'Disk cache is auto-capped at 150 MB on launch. Tap to clear now.',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () async {
+              final beforeBytes =
+                  await PrivacyService.instance.getCacheSizeBytes();
+              await PrivacyService.instance.clearImageAndWebCache();
+              if (!context.mounted) return;
+              final mb = (beforeBytes / (1024 * 1024)).toStringAsFixed(1);
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text('Cleared $mb MB of image & WebView cache'),
+                ),
+              );
+            },
+          ),
+        ],
       ),
     );
   }

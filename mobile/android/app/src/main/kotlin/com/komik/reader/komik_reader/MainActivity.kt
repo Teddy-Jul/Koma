@@ -214,6 +214,27 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "koma/cache")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getCacheSizeBytes" -> {
+                        result.success(computeDirBytes(cacheDir))
+                    }
+                    "pruneAppCache" -> {
+                        val maxBytes = (call.argument<Number>("maxBytes")?.toLong())
+                            ?: (150L * 1024L * 1024L)
+                        val targetBytes = (call.argument<Number>("targetBytes")?.toLong())
+                            ?: (90L * 1024L * 1024L)
+                        result.success(pruneCacheDir(cacheDir, maxBytes, targetBytes))
+                    }
+                    "clearAppCache" -> {
+                        clearDirContents(cacheDir)
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -357,6 +378,58 @@ class MainActivity : FlutterActivity() {
                 DocumentsContract.deleteDocument(contentResolver, docUri)
             } catch (_: Exception) {
                 // Ignore prune failure for individual files.
+            }
+        }
+    }
+
+    private fun collectFiles(dir: java.io.File): MutableList<java.io.File> {
+        val out = mutableListOf<java.io.File>()
+        val children = dir.listFiles() ?: return out
+        for (child in children) {
+            if (child.isDirectory) {
+                out.addAll(collectFiles(child))
+            } else {
+                out.add(child)
+            }
+        }
+        return out
+    }
+
+    private fun computeDirBytes(dir: java.io.File): Long {
+        var total = 0L
+        for (f in collectFiles(dir)) {
+            total += f.length()
+        }
+        return total
+    }
+
+    private fun pruneCacheDir(dir: java.io.File, maxBytes: Long, targetBytes: Long): Long {
+        val files = collectFiles(dir)
+        var total = files.sumOf { it.length() }
+        if (total <= maxBytes) return total
+        files.sortBy { it.lastModified() }
+        for (file in files) {
+            if (total <= targetBytes) break
+            val size = file.length()
+            if (try { file.delete() } catch (_: Exception) { false }) {
+                total -= size
+            }
+        }
+        return total
+    }
+
+    private fun clearDirContents(dir: java.io.File) {
+        val children = dir.listFiles() ?: return
+        for (child in children) {
+            try {
+                if (child.isDirectory) {
+                    clearDirContents(child)
+                    child.delete()
+                } else {
+                    child.delete()
+                }
+            } catch (_: Exception) {
+                // Ignore individual locked cache files.
             }
         }
     }

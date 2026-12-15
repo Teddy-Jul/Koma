@@ -1,4 +1,5 @@
-import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart';
+import 'package:flutter/services.dart';
 
 import '../engine/manga_source.dart';
 import '../engine/webview_fetcher.dart';
@@ -8,6 +9,9 @@ import 'app_logger.dart';
 class PrivacyService {
   PrivacyService._();
   static final PrivacyService instance = PrivacyService._();
+  static const MethodChannel _cacheChannel = MethodChannel('koma/cache');
+  static const int maxDiskCacheBytes = 150 * 1024 * 1024;
+  static const int targetDiskCacheBytes = 90 * 1024 * 1024;
 
   final List<VoidCallback> _clearAllCacheHooks = [];
   final List<void Function(String sourceId)> _clearSourceCacheHooks = [];
@@ -73,5 +77,32 @@ class PrivacyService {
       'PRIVACY',
       'Cleared cookies and cache for $cleared selected source(s)',
     );
+  }
+
+  Future<int> getCacheSizeBytes() async {
+    try {
+      final bytes = await _cacheChannel.invokeMethod<int>('getCacheSizeBytes');
+      return bytes ?? 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  Future<void> pruneAppCache() async {
+    try {
+      await _cacheChannel.invokeMethod<int>('pruneAppCache', {
+        'maxBytes': maxDiskCacheBytes,
+        'targetBytes': targetDiskCacheBytes,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> clearImageAndWebCache() async {
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
+    try {
+      await _cacheChannel.invokeMethod<bool>('clearAppCache');
+    } catch (_) {}
+    AppLogger.instance.info('PRIVACY', 'Cleared image and WebView disk cache');
   }
 }
