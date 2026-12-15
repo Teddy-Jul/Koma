@@ -519,10 +519,12 @@ class CustomSiteSource extends MangaSource {
       ? {
           'Referer': '$_base/',
           'User-Agent': 'KomaReader/1.0',
+          'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
         }
       : {
           'Referer': '$_base/',
           'User-Agent': _ua,
+          'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
           if (_cachedCookie.isNotEmpty) 'Cookie': _cachedCookie,
         };
 
@@ -799,20 +801,50 @@ class CustomSiteSource extends MangaSource {
         return h == canonicalHost || h.endsWith('.$canonicalHost');
       }
 
+      final cleanSlug =
+          clean.split('/').where((s) => s.isNotEmpty).lastOrNull ?? clean;
+      bool isInsideChapterContainer(dynamic el) {
+        var cur = el.parent;
+        while (cur != null) {
+          final tag = (cur.localName ?? '').toString().toLowerCase();
+          if (tag == 'body' || tag == 'html') break;
+          final cls = (cur.attributes['class'] ?? '').toString().toLowerCase();
+          final id = (cur.attributes['id'] ?? '').toString().toLowerCase();
+          if (id == 'chapterlist' ||
+              id == 'chapter_list' ||
+              id == 'daftar_chapter' ||
+              id == 'daftar-chapter' ||
+              cls.contains('chapterlist') ||
+              cls.contains('chapter_list') ||
+              cls.contains('chapter-list') ||
+              cls.contains('list-chapter') ||
+              cls.contains('wp-manga-chapter') ||
+              cls.contains('episodelist') ||
+              cls.contains('listeps') ||
+              cls.contains('eps_lst') ||
+              cls.contains('eplister') ||
+              cls.contains('lchx') ||
+              cls.contains('chapters')) {
+            return true;
+          }
+          cur = cur.parent;
+        }
+        return false;
+      }
+
       for (final a in targetDoc.querySelectorAll(chapterSelector)) {
         final href = (a.attributes['href'] ?? '').trim();
         if (!isAllowedChapterHref(href) || _isNavOrAd(a)) continue;
         final chId = _chapterPath(href);
         if (chId.isEmpty) continue;
-        // Skip chapter links belonging to a different comic (e.g. recommendation cards)
-        final chMarkerIdx = chId.indexOf('/chapter/');
-        if (langOverride == null && chMarkerIdx > 0 && clean.isNotEmpty) {
-          final prefix = chId.substring(0, chMarkerIdx);
-          if (prefix != clean &&
-              !prefix.endsWith('/$clean') &&
-              !clean.endsWith('/$prefix')) {
-            continue;
-          }
+        // Skip chapter links belonging to a different comic (e.g. recommendation cards
+        // whose title happens to contain "-ch-1-3" or "/chapter/").
+        if (langOverride == null &&
+            cleanSlug.isNotEmpty &&
+            !isInsideChapterContainer(a) &&
+            !chId.contains(cleanSlug) &&
+            !clean.endsWith('/$chId')) {
+          continue;
         }
         final epNoMatch =
             RegExp(r'[?&]episode_no=(\d+)', caseSensitive: false)
@@ -1114,6 +1146,40 @@ class CustomSiteSource extends MangaSource {
       detailTypeText.isNotEmpty ? detailTypeText : (doc.body?.text ?? ''),
     );
 
+    if (chapters.length == 1) {
+      final only = chapters.first;
+      final lowerTitle = (only.title ?? '').toLowerCase();
+      final pageCount = SingleIssueService.instance.extractPageCount(
+        effectiveDoc,
+        loadedDetailUrl ?? clean,
+        _base,
+      );
+      final isOneshotSignal = config.preset == SitePreset.generic ||
+          detailMangaType.toLowerCase() == 'oneshot' ||
+          lowerTitle.contains('oneshot') ||
+          lowerTitle.contains('one-shot') ||
+          lowerTitle.contains('single issue') ||
+          lowerTitle == 'chapter read' ||
+          lowerTitle == 'read' ||
+          only.number == '1' ||
+          only.number == '0' ||
+          pageCount >= 2;
+      if (isOneshotSignal) {
+        final existingPages = RegExp(r'(\d+)\s*pages?', caseSensitive: false)
+            .firstMatch(only.title ?? '');
+        final resolvedPages = existingPages != null
+            ? (int.tryParse(existingPages.group(1) ?? '') ?? pageCount)
+            : pageCount;
+        chapters[0] = ChapterSummary(
+          id: only.id,
+          number: '1',
+          title: resolvedPages > 0 ? 'Oneshot ($resolvedPages pages)' : 'Oneshot',
+          releasedAt: only.releasedAt,
+          lang: only.lang,
+        );
+      }
+    }
+
     MangaDetail buildDetail() => MangaDetail(
           id: clean,
           sourceId: config.id,
@@ -1351,11 +1417,17 @@ class CustomSiteSource extends MangaSource {
     }
 
     final title = doc.querySelector('h1, .entry-title')?.text.trim() ?? clean;
-    final pageSelector = config.selectors['pageImage'] ??
-        '#readerarea img, .reading-content img, #Baca_Komik img, #chimg-auh img, #_imageList img, .viewer_img img, main img, article img';
+    const specificReaderSelector =
+        '#readerarea img, .reading-content img, #Baca_Komik img, #chimg-auh img, #_imageList img, .viewer_img img, .chapter-content img, .reader-area img';
+    final pageSelector = config.selectors['pageImage'] ?? specificReaderSelector;
     var pages = _extractPageImgs(doc.querySelectorAll(pageSelector));
+    final usedGenericFallback = pages.isEmpty;
 
-    // Fallback 1: scan all body <img> tags when site has no <main>/<article>
+    // Fallback 1: scan <main>/<article>, then all <body> <img> tags only when
+    // specific reader containers returned nothing.
+    if (pages.isEmpty) {
+      pages = _extractPageImgs(doc.querySelectorAll('main img, article img'));
+    }
     if (pages.isEmpty) {
       pages = _extractPageImgs(doc.querySelectorAll('body img'));
     }
@@ -1371,6 +1443,7 @@ class CustomSiteSource extends MangaSource {
       pageSelector: pageSelector,
       baseUrl: _base,
       fetchHtml: (url) => _fetchHtml(url, allowWebView: false),
+      allowScriptOverride: usedGenericFallback,
     );
 
     // Fallback 3: WebView JS-rendered DOM fallback if no or truncated panels found

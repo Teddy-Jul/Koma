@@ -19,6 +19,7 @@ class SourceCatalogService {
   static final SourceCatalogService instance = SourceCatalogService._();
 
   final ValueNotifier<int> sourcesRevision = ValueNotifier<int>(0);
+  final ValueNotifier<int> reposRevision = ValueNotifier<int>(0);
 
   Future<List<SourceStatusInfo>> getSources() async {
     await SourceRegistry.instance.init();
@@ -135,12 +136,12 @@ class SourceCatalogService {
   }
 
   Future<void> removeSource(String id) async {
+    await PrivacyService.instance.clearCookiesForSources({id});
     final removed = await SourceRegistry.instance.removeCustom(id);
     if (!removed) {
       throw Exception('Source not found');
     }
     await LocalDb.instance.setSourceIncognito(id, false);
-    PrivacyService.instance.clearSourceCaches(id);
     sourcesRevision.value++;
     AppLogger.instance.info('SOURCES', 'Removed source: $id');
   }
@@ -173,6 +174,7 @@ class SourceCatalogService {
     if (!repos.contains(normalized)) {
       repos.add(normalized);
       await LocalDb.instance.setSetting('extension_repos', jsonEncode(repos));
+      reposRevision.value++;
     }
   }
 
@@ -180,6 +182,7 @@ class SourceCatalogService {
     final repos = await getExtensionRepos();
     repos.removeWhere((r) => r == repoUrl);
     await LocalDb.instance.setSetting('extension_repos', jsonEncode(repos));
+    reposRevision.value++;
   }
 
   /// Fetches and validates an extension repository index (`index.pb`,
@@ -229,9 +232,13 @@ class SourceCatalogService {
             (res.bodyBytes.length >= 2 &&
                 res.bodyBytes[0] == 0x1f &&
                 res.bodyBytes[1] == 0x8b)) {
-          return SourceExtensionConfig.parseProtobufIndex(
-            res.bodyBytes,
-            repoBaseUrl: repoBase,
+          final rawBytes = res.bodyBytes;
+          return await compute(
+            (args) => SourceExtensionConfig.parseProtobufIndex(
+              args.$1,
+              repoBaseUrl: args.$2,
+            ),
+            (rawBytes, repoBase),
           );
         }
         final body = utf8.decode(res.bodyBytes, allowMalformed: true);
@@ -243,7 +250,13 @@ class SourceCatalogService {
             return await fetchExtensionIndex(nextUrl);
           }
         }
-        return SourceExtensionConfig.parseIndexJson(body, repoBaseUrl: repoBase);
+        return await compute(
+          (args) => SourceExtensionConfig.parseIndexJson(
+            args.$1,
+            repoBaseUrl: args.$2,
+          ),
+          (body, repoBase),
+        );
       } catch (e) {
         lastErr = e;
       }

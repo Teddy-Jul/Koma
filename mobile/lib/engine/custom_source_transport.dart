@@ -45,13 +45,20 @@ extension _CustomSourceTransport on CustomSiteSource {
       if (allowWebView &&
           (res.statusCode == 403 || res.statusCode == 503) &&
           WebViewFetcher.instance.isSupported) {
-        final rendered = await WebViewFetcher.instance.fetchRenderedHtml(url);
+        final rendered = await WebViewFetcher.instance.fetchRenderedHtml(
+          url,
+          priority: _foregroundRequests > 0,
+        );
         if (rendered != null && rendered.isNotEmpty) return rendered;
       }
       throw Exception('${config.name} HTTP ${res.statusCode}');
     } catch (e) {
+      if (e is CloudflareChallengeException) rethrow;
       if (!skipWebView && allowWebView && WebViewFetcher.instance.isSupported) {
-        final rendered = await WebViewFetcher.instance.fetchRenderedHtml(url);
+        final rendered = await WebViewFetcher.instance.fetchRenderedHtml(
+          url,
+          priority: _foregroundRequests > 0,
+        );
         if (rendered != null && rendered.isNotEmpty) return rendered;
       }
       rethrow;

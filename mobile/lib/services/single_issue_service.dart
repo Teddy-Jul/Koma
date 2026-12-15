@@ -37,6 +37,19 @@ class SingleIssueService {
           tokens.contains('widget-area') ||
           id == 'sidebar' ||
           id == 'secondary' ||
+          cls.contains('related') ||
+          id.contains('related') ||
+          cls.contains('recommend') ||
+          id.contains('recommend') ||
+          cls.contains('similar') ||
+          id.contains('similar') ||
+          cls.contains('suggest') ||
+          cls.contains('popular') ||
+          cls.contains('widget') ||
+          cls.contains('slider') ||
+          cls.contains('carousel') ||
+          cls.contains('trending') ||
+          cls.contains('random') ||
           tokens.contains('code-block') ||
           tokens.contains('advertisement') ||
           tokens.any((t) => t == 'ad' || t == 'ads' || t.startsWith('ad-'))) {
@@ -128,12 +141,15 @@ class SingleIssueService {
   }
 
   int extractPageCount(dom.Document doc, String detailPath, String baseUrl) {
-    final infoText = doc
-            .querySelector(
-              '.tags, #tags, .info, #info, .tsinfo, .imptdt, .pages, .meta, table',
-            )
-            ?.text ??
-        (doc.body?.text ?? '');
+    final infoBlocks = doc
+        .querySelectorAll(
+          '.tags, #tags, .tag-container, .info, #info, .gallery-info, .tsinfo, .imptdt, .pages, .meta, table',
+        )
+        .map((e) => e.text)
+        .join(' ');
+    final infoText = infoBlocks.trim().isNotEmpty
+        ? infoBlocks
+        : (doc.body?.text ?? '');
     final explicitMatch = RegExp(
       r'(?:pages?\s*[:\-\(]?\s*(\d{1,4})\s*\)?|(\d{1,4})\s*(?:pages?|halaman)\b)',
       caseSensitive: false,
@@ -180,7 +196,7 @@ class SingleIssueService {
         loadedDetailUrl != null ? _extractPath(loadedDetailUrl) : cleanMangaId;
     final pageCount = extractPageCount(doc, detailPath, baseUrl);
     String singleIssueLabel([int count = 0]) =>
-        count > 0 ? 'Single Issue ($count pages)' : 'Single Issue';
+        count > 0 ? 'Oneshot ($count pages)' : 'Oneshot';
 
     final readCtaRe = RegExp(
       r'^(?:read(?:\s+(?:now|online|manga|comic|chapter|gallery|free|all|first|1st))*|start\s+reading|continue\s+reading|view\s+(?:gallery|all|pages)|open\s+reader|baca(?:\s+(?:sekarang|komik|online))?|mulai\s+baca)(?:\s*[\(\[]?\s*\d+\s*(?:pages?|p|hal(?:aman)?)?[\)\]]?)?$',
@@ -200,6 +216,10 @@ class SingleIssueService {
           .trim();
       final targetPath = _extractPath(href);
       if (targetPath.isEmpty || targetPath == detailPath) continue;
+      final belongsToDetail = detailSlug.isEmpty ||
+          targetPath.startsWith(detailPath) ||
+          targetPath.contains(detailSlug);
+      if (!belongsToDetail) continue;
       final isReadUrl = (detailPath.isNotEmpty &&
               (targetPath == '$detailPath/read' ||
                   targetPath == '$detailPath/reader' ||
@@ -242,14 +262,18 @@ class SingleIssueService {
             : (detailSlug.isNotEmpty && targetPath.startsWith('$detailSlug/'))
                 ? targetPath.substring(detailSlug.length + 1)
                 : '';
-        final isGalleryStart = sub == '1' ||
-            sub == '01' ||
-            sub == 'page/1' ||
-            RegExp(r'^(?:[a-z]{2,12}/)?p/0?1$', caseSensitive: false)
-                .hasMatch(sub) ||
-            RegExp(r'(?:^|/)(?:[a-z]{2,12}/)?p/0?1$', caseSensitive: false)
-                .hasMatch(targetPath) ||
-            hasQueryPage1;
+        final belongsToDetail = sub.isNotEmpty ||
+            targetPath == detailPath ||
+            (detailSlug.isNotEmpty && targetPath.contains(detailSlug));
+        final isGalleryStart = belongsToDetail &&
+            (sub == '1' ||
+                sub == '01' ||
+                sub == 'page/1' ||
+                RegExp(r'^(?:[a-z]{2,12}/)?p/0?1$', caseSensitive: false)
+                    .hasMatch(sub) ||
+                RegExp(r'(?:^|/)(?:[a-z]{2,12}/)?p/0?1$', caseSensitive: false)
+                    .hasMatch(targetPath) ||
+                hasQueryPage1);
         if (!isGalleryStart) continue;
         final resolvedTarget = hasQueryPage1
             ? '$targetPath?${Uri.tryParse(_normalizeUrl(href, baseUrl))?.query ?? 'page=1'}'
@@ -329,8 +353,13 @@ class SingleIssueService {
     }).toList();
 
     if (directPanels.length >= 2) {
-      final count =
-          pageCount > directPanels.length ? pageCount : directPanels.length;
+      final hasPagination = doc.querySelector(
+            '.pagination a, .page-numbers a, a[href*="?p="], a[href*="?page="], a[href*="/page/"]',
+          ) !=
+          null;
+      final count = pageCount > directPanels.length
+          ? pageCount
+          : (hasPagination && pageCount == 0 ? 0 : directPanels.length);
       AppLogger.instance.info(
         'Scraper',
         '[SingleIssue] Matched direct-panels strategy (pages=$count)',
@@ -395,7 +424,9 @@ class SingleIssueService {
     final normalizedBody = body
         .replaceAll(r'\/', '/')
         .replaceAll(r'\u002F', '/')
-        .replaceAll(r'\u002f', '/');
+        .replaceAll(r'\u002f', '/')
+        .replaceAll(r'\u0026', '&')
+        .replaceAll('&amp;', '&');
     final matches = RegExp(
       r'''(?:https?:)?//[^"\\\s<>']+\.(?:webp|jpg|jpeg|png|avif)(?:\?[^"\\\s<>']*)?''',
       caseSensitive: false,
@@ -483,12 +514,13 @@ class SingleIssueService {
     required String pageSelector,
     required String baseUrl,
     required Future<String> Function(String url) fetchHtml,
+    bool allowScriptOverride = false,
   }) async {
     var pages = initialPages;
     final hasPlaceholders = pages.every(
       (u) => u.contains('Coming%20Soon') || u.contains('img%20link'),
     );
-    if (pages.length <= 1 || hasPlaceholders) {
+    if (pages.length <= 1 || hasPlaceholders || allowScriptOverride) {
       final scriptUrls = extractScriptGalleryUrls(body, baseUrl);
       if (scriptUrls.length > pages.length ||
           (scriptUrls.isNotEmpty && hasPlaceholders)) {

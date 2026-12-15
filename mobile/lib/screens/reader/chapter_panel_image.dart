@@ -65,7 +65,7 @@ class _ChapterPanelImageState extends State<ChapterPanelImage> {
           ),
         ),
       ),
-      errorWidget: (_, __, ___) {
+      errorWidget: (_, __, error) {
         if (!_autoRetried) {
           _scheduleAutoRetry();
           return SizedBox(
@@ -73,6 +73,9 @@ class _ChapterPanelImageState extends State<ChapterPanelImage> {
             child: const Center(child: CircularProgressIndicator()),
           );
         }
+        debugPrint(
+          '[Reader] Panel ${widget.panelNumber} failed (${error.runtimeType}): $error',
+        );
         return Container(
           height: widget.vertical ? 260 : 240,
           width: double.infinity,

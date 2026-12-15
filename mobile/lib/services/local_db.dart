@@ -437,6 +437,11 @@ class LocalDb {
       where: 'source_id = ? AND manga_id = ?',
       whereArgs: [sourceId, mangaId],
     );
+    await database.delete(
+      'read_chapters',
+      where: 'source_id = ? AND manga_id = ?',
+      whereArgs: [sourceId, mangaId],
+    );
     libraryRevision.value++;
   }
 
@@ -444,6 +449,7 @@ class LocalDb {
     final database = await db;
     if (database == null) return;
     await database.delete('history');
+    await database.delete('read_chapters');
     libraryRevision.value++;
   }
 

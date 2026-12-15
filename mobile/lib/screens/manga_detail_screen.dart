@@ -66,8 +66,19 @@ class _MangaDetailScreenState extends State<MangaDetailScreen> {
     _load();
   }
 
+  bool _isSingleIssueChapter(ChapterSummary ch) {
+    final lower = (ch.title ?? '').trim().toLowerCase();
+    return lower.startsWith('oneshot') || lower.startsWith('single issue');
+  }
+
   MangaDetail _mergeDetailChapters(MangaDetail incoming, MangaDetail? existing) {
     if (existing == null || existing.chapters.isEmpty) return incoming;
+    if ((incoming.chapters.length == 1 &&
+            _isSingleIssueChapter(incoming.chapters.first)) ||
+        (existing.chapters.length == 1 &&
+            _isSingleIssueChapter(existing.chapters.first))) {
+      return incoming;
+    }
     final byId = <String, ChapterSummary>{
       for (final ch in existing.chapters) ch.id: ch,
       for (final ch in incoming.chapters) ch.id: ch,

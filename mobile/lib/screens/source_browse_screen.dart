@@ -94,13 +94,15 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
       });
     }
     try {
-      final res = await ApiClient.instance.getMangaList(
-        source: widget.source.id,
-        query: _searchCtrl.text,
-        langs: _langs,
-        page: 1,
-        compare: false,
-      );
+      final res = await ApiClient.instance
+          .getMangaList(
+            source: widget.source.id,
+            query: _searchCtrl.text,
+            langs: _langs,
+            page: 1,
+            compare: false,
+          )
+          .timeout(const Duration(seconds: 35));
       if (mounted) {
         setState(() {
           _items = res.items;
@@ -185,8 +187,18 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
               )
               .timeout(const Duration(seconds: 8));
           if (!mounted || gen != _enrichGen) return;
+          final existingLatest = (item.latestChapter ?? '').trim().toLowerCase();
+          final isOneshotResult = detail.chapters.length == 1 &&
+              ((detail.chapters.first.title ?? '')
+                      .toLowerCase()
+                      .startsWith('oneshot') ||
+                  (detail.chapters.first.title ?? '')
+                      .toLowerCase()
+                      .startsWith('single issue'));
           final hasNewChapters =
-              (item.latestChapter == null || item.latestChapter!.isEmpty) &&
+              ((item.latestChapter == null || item.latestChapter!.isEmpty) ||
+                  (isOneshotResult &&
+                      !existingLatest.contains('page'))) &&
               detail.chapters.isNotEmpty;
           final hasNewGenres = item.genres.isEmpty && detail.genres.isNotEmpty;
           final hasNewType =
@@ -241,7 +253,7 @@ class _SourceBrowseScreenState extends State<SourceBrowseScreen> {
           return;
         } catch (_) {}
               }
-              singleIssueLabel ??= 'Single Issue';
+              singleIssueLabel ??= 'Oneshot';
             }
             final num = latest != null
                 ? (double.tryParse(latest.number) ?? 0.0)

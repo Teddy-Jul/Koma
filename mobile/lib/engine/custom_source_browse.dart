@@ -205,7 +205,10 @@ extension _CustomSourceBrowse on CustomSiteSource {
     }
 
     if (WebViewFetcher.instance.isSupported) {
-      final rendered = await WebViewFetcher.instance.fetchRenderedHtml(url);
+      final rendered = await WebViewFetcher.instance.fetchRenderedHtml(
+        url,
+        priority: _foregroundRequests > 0,
+      );
       if (rendered != null) {
         final wvCards = _parseCards(rendered);
         if (wvCards.isNotEmpty) return wvCards;
@@ -280,7 +283,10 @@ extension _CustomSourceBrowse on CustomSiteSource {
       }
     }
     if (WebViewFetcher.instance.isSupported) {
-      final rendered = await WebViewFetcher.instance.fetchRenderedHtml(url);
+      final rendered = await WebViewFetcher.instance.fetchRenderedHtml(
+        url,
+        priority: _foregroundRequests > 0,
+      );
       if (rendered != null) {
         final wvCards = _parseCards(rendered);
         if (wvCards.isNotEmpty) return wvCards;

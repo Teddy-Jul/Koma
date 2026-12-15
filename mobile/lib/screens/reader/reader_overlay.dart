@@ -127,7 +127,7 @@ class ReaderBottomBar extends StatelessWidget {
                       children: [
                         Flexible(
                           child: Text(
-                            '$chapterLabel • $pageCount pages',
+                            '${chapterLabel.replaceFirst(RegExp(r'\s*\(\d+\s*pages?\)', caseSensitive: false), '').trim()} • $pageCount pages',
                             textAlign: TextAlign.center,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,

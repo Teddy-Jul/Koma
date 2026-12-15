@@ -194,6 +194,19 @@ extension _CustomSourceParsers on CustomSiteSource {
           tokens.contains('widget-area') ||
           id == 'sidebar' ||
           id == 'secondary' ||
+          cls.contains('related') ||
+          id.contains('related') ||
+          cls.contains('recommend') ||
+          id.contains('recommend') ||
+          cls.contains('similar') ||
+          id.contains('similar') ||
+          cls.contains('suggest') ||
+          cls.contains('popular') ||
+          cls.contains('widget') ||
+          cls.contains('slider') ||
+          cls.contains('carousel') ||
+          cls.contains('trending') ||
+          cls.contains('random') ||
           tokens.contains('code-block') ||
           tokens.contains('advertisement') ||
           tokens.any((t) => t == 'ad' || t == 'ads' || t.startsWith('ad-'))) {
@@ -324,7 +337,7 @@ extension _CustomSourceParsers on CustomSiteSource {
           card.attributes['href'] ?? card.querySelector(linkSel)?.attributes['href'];
       if (href != null &&
           RegExp(
-            r'/(?:category|categories|genre|genres|tag|tags|katalog-komik|daftar-komik|pustaka|about|contact|privacy|terms|dmca|faq|login|register|popular|trending|top-rated|most-viewed|bookmarks?|history|schedule|jadwal|list-komik|daftar-isi)/|/content/?$',
+            r'/(?:category|categories|genre|genres|tag|tags|artist|artists|character|characters|parody|parodies|group|groups|collection|collections|top|top-[a-z0-9-]+|ranking|rankings|leaderboard|explore|browse|katalog-komik|daftar-komik|pustaka|about|contact|privacy|terms|dmca|faq|login|register|popular|trending|top-rated|most-viewed|bookmarks?|history|schedule|jadwal|list-komik|daftar-isi)(?:$|/|\?)|/content/?$',
             caseSensitive: false,
           ).hasMatch(href)) {
         continue;
@@ -426,9 +439,12 @@ extension _CustomSourceParsers on CustomSiteSource {
       var title = '';
       for (final el in card.querySelectorAll(titleSel)) {
         final t = el.text.trim();
+        final tl = t.toLowerCase();
         if (t.isEmpty ||
             RegExp(r'^[\d\s.#"\x27]+$').hasMatch(t) ||
-            ignoredGenericTitles.contains(t.toLowerCase())) {
+            ignoredGenericTitles.contains(tl) ||
+            tl.startsWith('top ') ||
+            tl.startsWith('most ')) {
           continue;
         }
         title = t;
@@ -700,11 +716,11 @@ extension _CustomSourceParsers on CustomSiteSource {
           !href.contains('title_no=')) {
         continue;
       }
-      if (!requireRouteHint &&
-          RegExp(
-            r'^/(?:type|genre|genres|tag|tags|list|library|search|login|register|account|akun|komentar|update)(?:/|\?|$)',
-            caseSensitive: false,
-          ).hasMatch(Uri.tryParse(href)?.path ?? href)) {
+      final navPath = Uri.tryParse(href)?.path ?? href;
+      if (RegExp(
+        r'/(?:type|category|categories|genre|genres|tag|tags|artist|artists|character|characters|parody|parodies|group|groups|collection|collections|top|top-[a-z0-9-]+|ranking|rankings|leaderboard|explore|browse|popular|trending|top-rated|most-viewed|list|library|search|login|register|account|akun|komentar|update|bookmarks?|history|schedule|jadwal)(?:/|\?|$)',
+        caseSensitive: false,
+      ).hasMatch(navPath)) {
         continue;
       }
       if (href.contains('chapter') || href.contains('/ch-')) continue;
@@ -776,10 +792,13 @@ extension _CustomSourceParsers on CustomSiteSource {
       title = title
           .replaceFirst(RegExp(r'^(Manga|Manhwa|Manhua)(?=[A-Z0-9])'), '')
           .trim();
+      final tl = title.toLowerCase();
       if (title.length <= 1 ||
           title.length > 140 ||
           RegExp(r'^[\d\s.#"\x27]+$').hasMatch(title) ||
-          ignoredTitles.contains(title.toLowerCase())) {
+          ignoredTitles.contains(tl) ||
+          tl.startsWith('top ') ||
+          tl.startsWith('most ')) {
         continue;
       }
 
@@ -1047,6 +1066,18 @@ extension _CustomSourceParsers on CustomSiteSource {
             final href = (parent.attributes['href'] ?? '').toString().trim();
             if (href.startsWith('http') && !_isSameHostOrRelative(href)) {
               return false;
+            }
+            if (href.isNotEmpty && !href.startsWith('#')) {
+              final lowerHref = href.toLowerCase();
+              final isImgHref = RegExp(
+                r'\.(?:webp|jpg|jpeg|png|avif|gif)(?:\?|$)',
+              ).hasMatch(lowerHref);
+              final isPagerHref = RegExp(
+                r'(?:/p/\d+|/\d+/?$|[?&](?:page|p)=\d+|/read(?:er)?(?:/|$))',
+              ).hasMatch(lowerHref);
+              if (!isImgHref && !isPagerHref) {
+                return false;
+              }
             }
           }
           return true;

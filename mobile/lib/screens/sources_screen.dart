@@ -15,8 +15,11 @@ class SourcesScreen extends StatefulWidget {
   State<SourcesScreen> createState() => _SourcesScreenState();
 }
 
-class _SourcesScreenState extends State<SourcesScreen> {
+class _SourcesScreenState extends State<SourcesScreen>
+    with SingleTickerProviderStateMixin {
   final TextEditingController _searchCtrl = TextEditingController();
+  final GlobalKey<ExtensionsTabState> _extKey = GlobalKey<ExtensionsTabState>();
+  late final TabController _tabCtrl;
   List<SourceStatusInfo> _installed = [];
   Set<String> _incognitoIds = {};
   List<String> _groups = [];
@@ -108,11 +111,18 @@ class _SourcesScreenState extends State<SourcesScreen> {
   @override
   void initState() {
     super.initState();
+    _tabCtrl = TabController(length: 2, vsync: this);
+    _tabCtrl.addListener(() {
+      if (mounted) setState(() {});
+    });
+    SourceCatalogService.instance.sourcesRevision.addListener(_load);
     _load();
   }
 
   @override
   void dispose() {
+    SourceCatalogService.instance.sourcesRevision.removeListener(_load);
+    _tabCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -161,28 +171,27 @@ class _SourcesScreenState extends State<SourcesScreen> {
           src.baseUrl.toLowerCase().contains(q);
     }).toList();
 
-    return DefaultTabController(
-      length: 2,
-      child: Scaffold(
-        appBar: AppBar(
-          leading: _selecting
-              ? IconButton(
-                  icon: const Icon(Icons.close),
-                  tooltip: 'Cancel selection',
-                  onPressed: () => setState(() => _selectedIds.clear()),
-                )
-              : null,
-          title: Text(
-            _selecting
-                ? '${_selectedIds.length} selected'
-                : 'Sources (${_installed.length})',
-          ),
-          bottom: TabBar(
-            tabs: [
-              Tab(text: 'Installed (${_installed.length})'),
-              const Tab(text: 'Extensions'),
-            ],
-          ),
+    return Scaffold(
+      appBar: AppBar(
+        leading: _selecting
+            ? IconButton(
+                icon: const Icon(Icons.close),
+                tooltip: 'Cancel selection',
+                onPressed: () => setState(() => _selectedIds.clear()),
+              )
+            : null,
+        title: Text(
+          _selecting
+              ? '${_selectedIds.length} selected'
+              : 'Sources (${_installed.length})',
+        ),
+        bottom: TabBar(
+          controller: _tabCtrl,
+          tabs: [
+            Tab(text: 'Installed (${_installed.length})'),
+            const Tab(text: 'Extensions'),
+          ],
+        ),
         actions: _selecting
             ? [
                 IconButton(
@@ -204,8 +213,26 @@ class _SourcesScreenState extends State<SourcesScreen> {
                   onPressed: _removeSelected,
                 ),
               ]
-            : [
-                PopupMenuButton<String>(
+            : (_tabCtrl.index == 1
+                ? [
+                    IconButton(
+                      icon: Icon(
+                        Icons.translate,
+                        color: (_extKey.currentState?.hasLanguageFilter ?? false)
+                            ? Colors.tealAccent
+                            : null,
+                      ),
+                      tooltip: 'Filter Languages',
+                      onPressed: () => _extKey.currentState?.openLanguageFilter(),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.dns_outlined),
+                      tooltip: 'Extension Repositories',
+                      onPressed: () => _extKey.currentState?.openReposScreen(),
+                    ),
+                  ]
+                : [
+                    PopupMenuButton<String>(
                   icon: Icon(
                     _groupMode == 'none'
                         ? Icons.workspaces_outlined
@@ -259,9 +286,10 @@ class _SourcesScreenState extends State<SourcesScreen> {
                     if (added) await _load();
                   },
                 ),
-              ],
+                  ]),
       ),
       body: TabBarView(
+        controller: _tabCtrl,
         children: [
           _loading
               ? const Center(child: CircularProgressIndicator())
@@ -310,9 +338,13 @@ class _SourcesScreenState extends State<SourcesScreen> {
                       Expanded(child: _buildInstalledTab(filteredInstalled)),
                     ],
                   ),
-          const ExtensionsTab(),
+          ExtensionsTab(
+            key: _extKey,
+            onFilterChanged: () {
+              if (mounted) setState(() {});
+            },
+          ),
         ],
-      ),
       ),
     );
   }

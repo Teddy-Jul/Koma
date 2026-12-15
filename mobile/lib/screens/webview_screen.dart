@@ -23,6 +23,7 @@ class WebViewScreen extends StatefulWidget {
 class _WebViewScreenState extends State<WebViewScreen> {
   late final WebViewController _ctrl;
   late final String _rootHost;
+  late String _currentUrl;
   int _progress = 0;
 
   bool _isAllowedHost(String rawUrl) {
@@ -54,6 +55,7 @@ class _WebViewScreenState extends State<WebViewScreen> {
     super.initState();
     final uri = SecurityGuard.validateExternalUrl(widget.url);
     _rootHost = uri.host.toLowerCase().replaceFirst('www.', '');
+    _currentUrl = uri.toString();
     _ctrl = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setUserAgent(WebViewFetcher.sharedUserAgent)
@@ -69,7 +71,15 @@ class _WebViewScreenState extends State<WebViewScreen> {
                 ? NavigationDecision.navigate
                 : NavigationDecision.prevent;
           },
-          onPageFinished: (_) {
+          onPageStarted: (u) {
+            if (mounted && u.isNotEmpty) {
+              setState(() => _currentUrl = u);
+            }
+          },
+          onPageFinished: (u) {
+            if (mounted && u.isNotEmpty) {
+              setState(() => _currentUrl = u);
+            }
             _ctrl
                 .runJavaScript(
                   'window.open = function() { return null; };',
@@ -103,7 +113,27 @@ class _WebViewScreenState extends State<WebViewScreen> {
             tooltip: 'Close WebView',
             onPressed: () => Navigator.of(context).pop(true),
           ),
-          title: Text(widget.title),
+          title: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                widget.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 16),
+              ),
+              Text(
+                _currentUrl,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: Colors.white70,
+                  fontWeight: FontWeight.normal,
+                ),
+              ),
+            ],
+          ),
           actions: [
             IconButton(
               icon: const Icon(Icons.arrow_back),

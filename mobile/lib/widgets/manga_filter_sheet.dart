@@ -128,7 +128,37 @@ class MangaFilterState {
       selectedSources.containsAll(other.selectedSources);
 }
 
-/// Applies type, genre include/exclude, chapter range, and sorting to [items].
+bool _isPageItem(MangaSummary m) {
+  final latest = (m.latestChapter ?? '').toLowerCase();
+  return m.mangaType.toLowerCase() == 'oneshot' ||
+      latest.contains('page') ||
+      latest.contains('oneshot') ||
+      latest.contains('single issue');
+}
+
+bool _isMostlyPages(List<MangaSummary> items) {
+  var pageCount = 0;
+  var labeled = 0;
+  for (final m in items) {
+    final latest = (m.latestChapter ?? '').trim();
+    if (latest.isEmpty && m.mangaType.toLowerCase() != 'oneshot') continue;
+    labeled++;
+    if (_isPageItem(m)) pageCount++;
+  }
+  return pageCount > 0 && pageCount * 2 >= labeled;
+}
+
+double _effectiveCount(MangaSummary m) {
+  final pm = RegExp(r'(\d+)\s*pages?', caseSensitive: false)
+      .firstMatch(m.latestChapter ?? '');
+  if (pm != null) {
+    final parsed = double.tryParse(pm.group(1) ?? '');
+    if (parsed != null && parsed > 0) return parsed;
+  }
+  return m.chapterNumber;
+}
+
+/// Applies type, genre include/exclude, chapter/page range, and sorting to [items].
 List<MangaSummary> applyMangaFilters(
   List<MangaSummary> items,
   MangaFilterState filter,
@@ -174,9 +204,10 @@ List<MangaSummary> applyMangaFilters(
 
   if (filter.chapterRange.start > 0 || filter.chapterRange.end < 1000) {
     visible = visible.where((m) {
-      if (m.chapterNumber < filter.chapterRange.start) return false;
+      final count = _effectiveCount(m);
+      if (count < filter.chapterRange.start) return false;
       if (filter.chapterRange.end < 1000 &&
-          m.chapterNumber > filter.chapterRange.end) {
+          count > filter.chapterRange.end) {
         return false;
       }
       return true;
@@ -202,8 +233,8 @@ List<MangaSummary> applyMangaFilters(
       if (bHas != aHas) return bHas.compareTo(aHas);
       return b.chapterNumber.compareTo(a.chapterNumber);
     });
-  } else if (filter.sortBy == 'Most Chapters') {
-    visible.sort((a, b) => b.chapterNumber.compareTo(a.chapterNumber));
+  } else if (filter.sortBy == 'Most Chapters' || filter.sortBy == 'Most Pages') {
+    visible.sort((a, b) => _effectiveCount(b).compareTo(_effectiveCount(a)));
   } else if (filter.sortBy == 'Most Popular') {
     visible.sort((a, b) {
       final bySites = b.alternatives.length.compareTo(a.alternatives.length);
@@ -342,7 +373,7 @@ void showMangaFilterSheet({
                                   runSpacing: 6,
                                   children: [
                                     FilterChip(
-                                      label: const Text('All'),
+                                      label: const Text('None'),
                                       selected: draft.selectedSources.isEmpty,
                                       onSelected: (_) {
                                         draft.selectedSources.clear();
@@ -530,8 +561,12 @@ void showMangaFilterSheet({
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text('Chapters (Min - Max)',
-                              style: TextStyle(fontWeight: FontWeight.w600)),
+                          Text(
+                            _isMostlyPages(scopedItems)
+                                ? 'Pages (Min - Max)'
+                                : 'Chapters (Min - Max)',
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
                           Text(
                             '${draft.chapterRange.start.round()} - ${draft.chapterRange.end >= 1000 ? '1000+' : draft.chapterRange.end.round()}',
                             style: const TextStyle(
@@ -595,20 +630,28 @@ void showMangaFilterSheet({
                       const SizedBox(height: 6),
                       Builder(
                         builder: (context) {
-                          final effectiveSorts = sortOptions ??
+                          final mostlyPages = _isMostlyPages(scopedItems);
+                          final rawSorts = sortOptions ??
                               <String>[
                                 'Default',
                                 if (scopedItems.any((m) =>
                                     m.latestChapter != null &&
                                     m.latestChapter!.isNotEmpty))
                                   'Last Updated',
-                                if (scopedItems.any((m) => m.chapterNumber > 0))
-                                  'Most Chapters',
+                                if (scopedItems.any((m) => _effectiveCount(m) > 0))
+                                  mostlyPages ? 'Most Pages' : 'Most Chapters',
                                 if (availableSources.length > 1 ||
                                     scopedItems
                                         .any((m) => m.alternatives.isNotEmpty))
                                   'Most Popular',
                               ];
+                          final effectiveSorts = rawSorts
+                              .map((s) => (mostlyPages && s == 'Most Chapters')
+                                  ? 'Most Pages'
+                                  : (!mostlyPages && s == 'Most Pages')
+                                      ? 'Most Chapters'
+                                      : s)
+                              .toList();
                           if (!effectiveSorts.contains(draft.sortBy)) {
                             draft.sortBy = effectiveSorts.first;
                           }

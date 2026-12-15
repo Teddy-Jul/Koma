@@ -47,7 +47,7 @@ class ChapterListSection extends StatelessWidget {
               children: [
                 Text(
                   isSingle
-                      ? (chapters.first.title ?? 'Single Issue')
+                      ? (chapters.first.title ?? 'Oneshot')
                       : 'Chapters (${chapters.length})',
                   style: const TextStyle(
                     fontSize: 16,
@@ -172,6 +172,39 @@ class ChapterListSection extends StatelessWidget {
   }
 
   Widget _buildTile(ChapterSummary ch, Map<String, int> seqById) {
+    final lowerChTitle = (ch.title ?? '').trim().toLowerCase();
+    final isSingleRow = chapters.length == 1 &&
+        (lowerChTitle.startsWith('oneshot') ||
+            lowerChTitle.startsWith('single issue'));
+    if (isSingleRow) {
+      final isRead = readChapterTimestamps.containsKey(ch.id);
+      return ListTile(
+        dense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+        title: Text(
+          ch.title!.trim(),
+          style: TextStyle(
+            color: isRead ? Colors.grey : null,
+            fontWeight: isRead ? FontWeight.normal : FontWeight.w500,
+          ),
+        ),
+        subtitle: (ch.releasedAt != null || ch.lang != null)
+            ? Text(
+                [if (ch.lang != null) ch.lang!.toUpperCase(), if (ch.releasedAt != null) ch.releasedAt!]
+                    .join(' • '),
+                style: const TextStyle(fontSize: 12),
+              )
+            : null,
+        trailing: Icon(
+          isRead ? Icons.check_circle : Icons.chevron_right,
+          size: 18,
+          color: isRead ? Colors.tealAccent : null,
+        ),
+        onTap: () => onOpenChapter(ch),
+        onLongPress: () => onLongPressChapter(ch, isRead),
+      );
+    }
+
     final seqNum = seqById[ch.id];
     final baseLabel = sequentialNumbering && seqNum != null
         ? 'Chapter $seqNum'

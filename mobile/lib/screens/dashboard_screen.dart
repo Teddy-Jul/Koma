@@ -122,7 +122,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Future<void> _loadManga() async {
-    if (_sources.isEmpty) {
+    if (_sources.isEmpty || _filter.selectedSources.isEmpty) {
       if (mounted) {
         setState(() {
           _items = [];
@@ -287,7 +287,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               onSubmitted: (_) => _loadManga(),
               decoration: InputDecoration(
                 hintText: _filter.selectedSources.isEmpty
-                    ? 'Search & compare across all sites...'
+                    ? 'Select sources in Filters to search...'
                     : 'Search across ${_filter.selectedSources.length} selected site(s)...',
                 prefixIcon: const Icon(Icons.search),
                 suffixIcon: _searchCtrl.text.isNotEmpty
@@ -353,6 +353,36 @@ class _DashboardScreenState extends State<DashboardScreen> {
             'Open the Sources tab below to install websites from the catalog or add a site URL.',
             textAlign: TextAlign.center,
             style: TextStyle(color: Colors.grey),
+          ),
+        ],
+      );
+    }
+
+    if (_filter.selectedSources.isEmpty) {
+      return ListView(
+        padding: const EdgeInsets.all(32),
+        children: [
+          const SizedBox(height: 60),
+          const Icon(Icons.tune, size: 56, color: Colors.grey),
+          const SizedBox(height: 16),
+          const Text(
+            'No dashboard sources selected',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Select which installed sources to show on Dashboard, or browse individual websites in the Sources tab.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.grey),
+          ),
+          const SizedBox(height: 16),
+          Center(
+            child: FilledButton.icon(
+              onPressed: _openFilterSheet,
+              icon: const Icon(Icons.tune),
+              label: const Text('Select Sources'),
+            ),
           ),
         ],
       );
