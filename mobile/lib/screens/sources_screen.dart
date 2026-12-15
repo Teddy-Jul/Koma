@@ -161,20 +161,28 @@ class _SourcesScreenState extends State<SourcesScreen> {
           src.baseUrl.toLowerCase().contains(q);
     }).toList();
 
-    return Scaffold(
-      appBar: AppBar(
-        leading: _selecting
-            ? IconButton(
-                icon: const Icon(Icons.close),
-                tooltip: 'Cancel selection',
-                onPressed: () => setState(() => _selectedIds.clear()),
-              )
-            : null,
-        title: Text(
-          _selecting
-              ? '${_selectedIds.length} selected'
-              : 'Sources (${_installed.length})',
-        ),
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          leading: _selecting
+              ? IconButton(
+                  icon: const Icon(Icons.close),
+                  tooltip: 'Cancel selection',
+                  onPressed: () => setState(() => _selectedIds.clear()),
+                )
+              : null,
+          title: Text(
+            _selecting
+                ? '${_selectedIds.length} selected'
+                : 'Sources (${_installed.length})',
+          ),
+          bottom: TabBar(
+            tabs: [
+              Tab(text: 'Installed (${_installed.length})'),
+              const Tab(text: 'Extensions'),
+            ],
+          ),
         actions: _selecting
             ? [
                 IconButton(
@@ -244,14 +252,6 @@ class _SourcesScreenState extends State<SourcesScreen> {
                   ],
                 ),
                 IconButton(
-                  icon: const Icon(Icons.extension_outlined),
-                  tooltip: 'Extension Repositories',
-                  onPressed: () async {
-                    await showExtensionRepoSheet(context);
-                    await _load();
-                  },
-                ),
-                IconButton(
                   icon: const Icon(Icons.add_link),
                   tooltip: 'Add Website by URL',
                   onPressed: () async {
@@ -261,27 +261,29 @@ class _SourcesScreenState extends State<SourcesScreen> {
                 ),
               ],
       ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _error != null
-              ? Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(_error!),
-                      const SizedBox(height: 10),
-                      FilledButton(
-                        onPressed: _load,
-                        child: const Text('Retry'),
+      body: TabBarView(
+        children: [
+          _loading
+              ? const Center(child: CircularProgressIndicator())
+              : _error != null
+                  ? Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(_error!),
+                          const SizedBox(height: 10),
+                          FilledButton(
+                            onPressed: _load,
+                            child: const Text('Retry'),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
-                )
-              : Column(
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-                      child: TextField(
+                    )
+                  : Column(
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+                          child: TextField(
                         controller: _searchCtrl,
                         onChanged: (v) => setState(() => _query = v),
                         decoration: InputDecoration(
@@ -305,9 +307,13 @@ class _SourcesScreenState extends State<SourcesScreen> {
                         ),
                       ),
                     ),
-                    Expanded(child: _buildInstalledTab(filteredInstalled)),
-                  ],
-                ),
+                      Expanded(child: _buildInstalledTab(filteredInstalled)),
+                    ],
+                  ),
+          const ExtensionsTab(),
+        ],
+      ),
+      ),
     );
   }
 
