@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -432,6 +433,45 @@ void main() {
     expect(
       list.first.iconUrl,
       'https://repo.example.net/icon/eu.kanade.tachiyomi.extension.en.example.png',
+    );
+  });
+
+  test('SourceExtensionConfig.parseProtobufIndex decodes gzipped index.pb', () {
+    List<int> lenField(int fieldNum, List<int> payload) => [
+          (fieldNum << 3) | 2,
+          payload.length,
+          ...payload,
+        ];
+    final srcMsg = [
+      ...lenField(1, utf8.encode('Proto Sample')),
+      ...lenField(2, utf8.encode('id')),
+      ...lenField(3, utf8.encode('777')),
+      ...lenField(4, utf8.encode('https://proto.example.com')),
+    ];
+    final extMsg = [
+      ...lenField(1, utf8.encode('Proto Pack')),
+      ...lenField(2, utf8.encode('org.example.proto.id.sample')),
+      ...lenField(4, utf8.encode('id')),
+      ...lenField(6, utf8.encode('2.0.1')),
+      (7 << 3) | 0, 0, // nsfw = 0
+      ...lenField(8, srcMsg),
+    ];
+    final rootMsg = lenField(1, extMsg);
+    final gzBytes = Uint8List.fromList(gzip.encode(rootMsg));
+
+    final parsed = SourceExtensionConfig.parseProtobufIndex(
+      gzBytes,
+      repoBaseUrl: 'https://repo.example.com',
+    );
+    expect(parsed.length, 1);
+    expect(parsed.first.id, 'ext_777');
+    expect(parsed.first.name, 'Proto Sample');
+    expect(parsed.first.baseUrl, 'https://proto.example.com');
+    expect(parsed.first.langs, ['id']);
+    expect(parsed.first.version, '2.0.1');
+    expect(
+      parsed.first.iconUrl,
+      'https://repo.example.com/icon/org.example.proto.id.sample.png',
     );
   });
 }

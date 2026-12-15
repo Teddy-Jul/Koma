@@ -182,7 +182,8 @@ class SourceCatalogService {
     await LocalDb.instance.setSetting('extension_repos', jsonEncode(repos));
   }
 
-  /// Fetches and validates an extension repository index (`index.min.json` or `index.json`).
+  /// Fetches and validates an extension repository index (`index.pb`,
+  /// `index.min.json`, `index.json`, or `repo.json` manifest).
   Future<List<SourceExtensionConfig>> fetchExtensionIndex(String repoUrl) async {
     final clean = repoUrl.trim().endsWith('/')
         ? repoUrl.trim().substring(0, repoUrl.trim().length - 1)
@@ -191,16 +192,27 @@ class SourceCatalogService {
       clean.contains('://') ? clean : 'https://$clean',
     );
     final baseStr = baseUri.toString();
-    final candidates = baseStr.toLowerCase().endsWith('.json')
+    final lowerBase = baseStr.toLowerCase();
+    final candidates = (lowerBase.endsWith('.json') || lowerBase.endsWith('.pb'))
         ? <String>[baseStr]
-        : <String>['$baseStr/index.min.json', '$baseStr/index.json'];
+        : <String>[
+            '$baseStr/index.pb',
+            '$baseStr/index.min.json',
+            '$baseStr/index.json',
+            '$baseStr/repo.json',
+          ];
 
     Object? lastErr;
     for (final url in candidates) {
       try {
         final uri = SecurityGuard.validateExternalUrl(url);
         final res = await AppHttpClient.instance.client
-            .get(uri, headers: const {'Accept': 'application/json'})
+            .get(
+              uri,
+              headers: const {
+                'Accept': 'application/json, application/octet-stream, */*',
+              },
+            )
             .timeout(const Duration(seconds: 15));
         if (res.statusCode != 200) {
           lastErr = Exception('HTTP ${res.statusCode}');
@@ -209,10 +221,28 @@ class SourceCatalogService {
         if (res.bodyBytes.length > SourceExtensionConfig.maxPayloadBytes) {
           throw const FormatException('Extension index exceeds 5 MB limit');
         }
-        final body = utf8.decode(res.bodyBytes, allowMalformed: true);
-        final repoBase = url.toLowerCase().endsWith('.json')
+        final repoBase = (url.toLowerCase().endsWith('.json') ||
+                url.toLowerCase().endsWith('.pb'))
             ? url.substring(0, url.lastIndexOf('/'))
             : baseStr;
+        if (url.toLowerCase().endsWith('.pb') ||
+            (res.bodyBytes.length >= 2 &&
+                res.bodyBytes[0] == 0x1f &&
+                res.bodyBytes[1] == 0x8b)) {
+          return SourceExtensionConfig.parseProtobufIndex(
+            res.bodyBytes,
+            repoBaseUrl: repoBase,
+          );
+        }
+        final body = utf8.decode(res.bodyBytes, allowMalformed: true);
+        final trimmed = body.trimLeft();
+        if (trimmed.startsWith('{')) {
+          final decoded = jsonDecode(trimmed);
+          if (decoded is Map && decoded['index_v2'] is String) {
+            final nextUrl = decoded['index_v2'] as String;
+            return await fetchExtensionIndex(nextUrl);
+          }
+        }
         return SourceExtensionConfig.parseIndexJson(body, repoBaseUrl: repoBase);
       } catch (e) {
         lastErr = e;

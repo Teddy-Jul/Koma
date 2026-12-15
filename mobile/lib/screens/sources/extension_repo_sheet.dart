@@ -111,8 +111,8 @@ class _ExtensionRepoSheetState extends State<_ExtensionRepoSheet> {
         content: TextField(
           controller: ctrl,
           decoration: const InputDecoration(
-            labelText: 'Repository or index.json URL',
-            hintText: 'https://example.com/index.min.json',
+            labelText: 'Repository, index.pb, or index.json URL',
+            hintText: 'https://example.com/index.pb',
           ),
         ),
         actions: [

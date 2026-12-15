@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 
 import 'custom_source.dart';
 import 'security.dart';
@@ -227,6 +229,162 @@ class SourceExtensionConfig {
     }
 
     return results;
+  }
+
+  /// Decodes a Mihon/Keiyoushi `index.pb` (raw or gzipped Protobuf wire format)
+  /// without downloading any `.apk` files.
+  static List<SourceExtensionConfig> parseProtobufIndex(
+    Uint8List rawBytes, {
+    String? repoBaseUrl,
+  }) {
+    if (rawBytes.length > maxPayloadBytes) {
+      throw const FormatException('Protobuf index exceeds 5 MB limit');
+    }
+    final Uint8List bytes;
+    if (rawBytes.length >= 2 && rawBytes[0] == 0x1f && rawBytes[1] == 0x8b) {
+      final decoded = gzip.decode(rawBytes);
+      if (decoded.length > maxPayloadBytes * 2) {
+        throw const FormatException('Decompressed protobuf index too large');
+      }
+      bytes = Uint8List.fromList(decoded);
+    } else {
+      bytes = rawBytes;
+    }
+
+    final results = <SourceExtensionConfig>[];
+    final seenIds = <String>{};
+
+    for (final extField in _readProtoFields(bytes)) {
+      if (extField.fieldNumber != 1 || extField.bytes == null) continue;
+      if (results.length >= maxEntries) break;
+
+      var pkg = '';
+      var version = '1.0.0';
+      var extLang = 'en';
+      var nsfw = false;
+      final subSources = <Uint8List>[];
+
+      for (final f in _readProtoFields(extField.bytes!)) {
+        switch (f.fieldNumber) {
+          case 2:
+            if (f.bytes != null) pkg = utf8.decode(f.bytes!, allowMalformed: true).trim();
+          case 4:
+            if (f.bytes != null) extLang = utf8.decode(f.bytes!, allowMalformed: true).trim();
+          case 6:
+            if (f.bytes != null) version = utf8.decode(f.bytes!, allowMalformed: true).trim();
+          case 7:
+            nsfw = (f.varint ?? 0) != 0;
+          case 8:
+            if (f.bytes != null) subSources.add(f.bytes!);
+        }
+      }
+
+      String? iconUrl;
+      if (pkg.isNotEmpty && repoBaseUrl != null && repoBaseUrl.isNotEmpty) {
+        final cleanRepo = repoBaseUrl.endsWith('/')
+            ? repoBaseUrl.substring(0, repoBaseUrl.length - 1)
+            : repoBaseUrl;
+        try {
+          iconUrl = SecurityGuard.validateExternalUrl('$cleanRepo/icon/$pkg.png')
+              .toString();
+        } catch (_) {}
+      }
+
+      for (final srcBytes in subSources.take(25)) {
+        var srcName = '';
+        var srcLang = extLang;
+        var srcId = '';
+        var baseUrl = '';
+        for (final sf in _readProtoFields(srcBytes)) {
+          switch (sf.fieldNumber) {
+            case 1:
+              if (sf.bytes != null) srcName = utf8.decode(sf.bytes!, allowMalformed: true).trim();
+            case 2:
+              if (sf.bytes != null) srcLang = utf8.decode(sf.bytes!, allowMalformed: true).trim();
+            case 3:
+              if (sf.bytes != null) {
+                srcId = utf8.decode(sf.bytes!, allowMalformed: true).trim();
+              } else if (sf.varint != null) {
+                srcId = sf.varint.toString();
+              }
+            case 4:
+              if (sf.bytes != null) baseUrl = utf8.decode(sf.bytes!, allowMalformed: true).trim();
+          }
+        }
+        if (srcName.isEmpty || baseUrl.isEmpty) continue;
+        final normalizedId = srcId.isNotEmpty ? 'ext_$srcId' : _deriveId(baseUrl);
+        if (!seenIds.add(normalizedId)) continue;
+        try {
+          results.add(
+            SourceExtensionConfig.fromJson({
+              'id': normalizedId,
+              'name': srcName,
+              'base_url': baseUrl,
+              'langs': [if (srcLang.isNotEmpty) srcLang else 'en'],
+              'version': version.isNotEmpty ? version : '1.0.0',
+              if (iconUrl != null) 'icon_url': iconUrl,
+              'nsfw': nsfw,
+              'preset': 'generic',
+            }),
+          );
+        } catch (_) {
+          // Skip invalid/SSRF entries safely.
+        }
+      }
+    }
+    return results;
+  }
+
+  static List<({int fieldNumber, int? varint, Uint8List? bytes})> _readProtoFields(
+    Uint8List data,
+  ) {
+    final out = <({int fieldNumber, int? varint, Uint8List? bytes})>[];
+    var pos = 0;
+    while (pos < data.length) {
+      final (tag, nextPos) = _readVarint(data, pos);
+      pos = nextPos;
+      final fieldNumber = tag >> 3;
+      final wireType = tag & 0x07;
+      if (fieldNumber <= 0) break;
+      switch (wireType) {
+        case 0:
+          final (val, after) = _readVarint(data, pos);
+          pos = after;
+          out.add((fieldNumber: fieldNumber, varint: val, bytes: null));
+        case 1:
+          if (pos + 8 > data.length) return out;
+          pos += 8;
+        case 2:
+          final (len, afterLen) = _readVarint(data, pos);
+          pos = afterLen;
+          if (len < 0 || pos + len > data.length) return out;
+          out.add((
+            fieldNumber: fieldNumber,
+            varint: null,
+            bytes: Uint8List.sublistView(data, pos, pos + len),
+          ));
+          pos += len;
+        case 5:
+          if (pos + 4 > data.length) return out;
+          pos += 4;
+        default:
+          return out;
+      }
+    }
+    return out;
+  }
+
+  static (int, int) _readVarint(Uint8List data, int start) {
+    var result = 0;
+    var shift = 0;
+    var pos = start;
+    while (pos < data.length && shift < 63) {
+      final b = data[pos++];
+      result |= (b & 0x7f) << shift;
+      if ((b & 0x80) == 0) return (result, pos);
+      shift += 7;
+    }
+    return (result, pos);
   }
 
   /// Converts to `CustomSourceConfig` for runtime engine & SQLite persistence.
