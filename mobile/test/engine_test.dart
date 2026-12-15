@@ -4,7 +4,9 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:html/parser.dart' as html_parser;
 import 'package:komik_reader/engine/compare.dart';
+import 'package:komik_reader/engine/custom_source.dart';
 import 'package:komik_reader/engine/security.dart';
+import 'package:komik_reader/engine/source_extension.dart';
 import 'package:komik_reader/models/manga.dart';
 import 'package:komik_reader/services/app_logger.dart';
 import 'package:komik_reader/services/backup_service.dart';
@@ -340,5 +342,96 @@ void main() {
     );
     expect(detected, isNotNull);
     expect(detected!.title, 'Single Issue (3 pages)');
+  });
+
+  test('SourceExtensionConfig validates pack and blocks SSRF or unsafe headers', () {
+    final ext = SourceExtensionConfig.fromJson({
+      'id': 'ext_sample',
+      'name': 'Sample Comic',
+      'base_url': 'https://example.com/',
+      'langs': ['id', 'en'],
+      'version': '1.2.0',
+      'preset': 'mangaStream',
+      'url_templates': {
+        'latest': '/latest?page={page}',
+        'search': 'https://example.com/search?q={query}',
+        'bad_js': 'javascript:alert(1)',
+      },
+      'selectors': {
+        'card': '.bs',
+        'chapterLink': '.episodelist a',
+      },
+      'headers': {
+        'Referer': 'https://example.com/',
+        'Cookie': 'session=secret',
+        'Authorization': 'Bearer abc',
+      },
+      'rate_limit_ms': 250,
+    });
+
+    expect(ext.baseUrl, 'https://example.com');
+    expect(ext.urlTemplates.containsKey('latest'), isTrue);
+    expect(ext.urlTemplates.containsKey('bad_js'), isFalse);
+    expect(ext.headers['Referer'], 'https://example.com/');
+    expect(ext.headers.containsKey('Cookie'), isFalse);
+    expect(ext.headers.containsKey('Authorization'), isFalse);
+
+    final custom = ext.toCustomSourceConfig();
+    expect(custom.preset, SitePreset.mangaStream);
+    expect(custom.version, '1.2.0');
+    expect(custom.selectors['chapterLink'], '.episodelist a');
+    expect(custom.selectors['_rateLimitMs'], '250');
+
+    expect(
+      () => SourceExtensionConfig.fromJson({
+        'id': 'bad_ssrf',
+        'name': 'Local',
+        'base_url': 'http://127.0.0.1:8080',
+      }),
+      throwsArgumentError,
+    );
+  });
+
+  test('SourceExtensionConfig.parseIndexJson parses index.min.json without APKs', () {
+    const raw = '''
+    [
+      {
+        "name": "Example Source",
+        "pkg": "eu.kanade.tachiyomi.extension.en.example",
+        "apk": "example-v1.4.2.apk",
+        "lang": "en",
+        "version": "1.4.2",
+        "nsfw": 0,
+        "sources": [
+          {
+            "name": "Example Site",
+            "lang": "en",
+            "id": "12345",
+            "baseUrl": "https://example.org"
+          },
+          {
+            "name": "Blocked Local",
+            "lang": "en",
+            "id": "99999",
+            "baseUrl": "http://localhost:3000"
+          }
+        ]
+      }
+    ]
+    ''';
+
+    final list = SourceExtensionConfig.parseIndexJson(
+      raw,
+      repoBaseUrl: 'https://repo.example.net',
+    );
+    expect(list.length, 1);
+    expect(list.first.id, 'ext_12345');
+    expect(list.first.name, 'Example Site');
+    expect(list.first.baseUrl, 'https://example.org');
+    expect(list.first.version, '1.4.2');
+    expect(
+      list.first.iconUrl,
+      'https://repo.example.net/icon/eu.kanade.tachiyomi.extension.en.example.png',
+    );
   });
 }
