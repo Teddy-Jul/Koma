@@ -7,6 +7,7 @@ mobile/.dart_tool/
 mobile/.flutter-plugins
 mobile/.flutter-plugins-dependencies
 mobile/build/
+mobile/test/
 mobile/android/.gradle/
 mobile/android/local.properties
 *.iml
