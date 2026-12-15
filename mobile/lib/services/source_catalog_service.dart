@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
 import '../engine/custom_source.dart';
+import '../engine/http_client.dart';
 import '../engine/manga_source.dart';
 import '../engine/security.dart';
+import '../engine/source_extension.dart';
 import '../models/manga.dart';
 import 'app_logger.dart';
 import 'local_db.dart';
@@ -140,5 +143,135 @@ class SourceCatalogService {
     PrivacyService.instance.clearSourceCaches(id);
     sourcesRevision.value++;
     AppLogger.instance.info('SOURCES', 'Removed source: $id');
+  }
+
+  // --- In-App Extension Repositories ---
+  Future<List<String>> getExtensionRepos() async {
+    final raw = await LocalDb.instance.getSetting('extension_repos', '[]');
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return decoded
+            .map((e) => e.toString().trim())
+            .where((s) => s.isNotEmpty)
+            .toList();
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  Future<void> addExtensionRepo(String repoUrl) async {
+    final clean = repoUrl.trim();
+    if (clean.isEmpty) return;
+    final uri = SecurityGuard.validateExternalUrl(
+      clean.contains('://') ? clean : 'https://$clean',
+    );
+    final normalized = uri.toString().endsWith('/')
+        ? uri.toString().substring(0, uri.toString().length - 1)
+        : uri.toString();
+    final repos = await getExtensionRepos();
+    if (!repos.contains(normalized)) {
+      repos.add(normalized);
+      await LocalDb.instance.setSetting('extension_repos', jsonEncode(repos));
+    }
+  }
+
+  Future<void> removeExtensionRepo(String repoUrl) async {
+    final repos = await getExtensionRepos();
+    repos.removeWhere((r) => r == repoUrl);
+    await LocalDb.instance.setSetting('extension_repos', jsonEncode(repos));
+  }
+
+  /// Fetches and validates an extension repository index (`index.min.json` or `index.json`).
+  Future<List<SourceExtensionConfig>> fetchExtensionIndex(String repoUrl) async {
+    final clean = repoUrl.trim().endsWith('/')
+        ? repoUrl.trim().substring(0, repoUrl.trim().length - 1)
+        : repoUrl.trim();
+    final baseUri = SecurityGuard.validateExternalUrl(
+      clean.contains('://') ? clean : 'https://$clean',
+    );
+    final baseStr = baseUri.toString();
+    final candidates = baseStr.toLowerCase().endsWith('.json')
+        ? <String>[baseStr]
+        : <String>['$baseStr/index.min.json', '$baseStr/index.json'];
+
+    Object? lastErr;
+    for (final url in candidates) {
+      try {
+        final uri = SecurityGuard.validateExternalUrl(url);
+        final res = await AppHttpClient.instance.client
+            .get(uri, headers: const {'Accept': 'application/json'})
+            .timeout(const Duration(seconds: 15));
+        if (res.statusCode != 200) {
+          lastErr = Exception('HTTP ${res.statusCode}');
+          continue;
+        }
+        if (res.bodyBytes.length > SourceExtensionConfig.maxPayloadBytes) {
+          throw const FormatException('Extension index exceeds 5 MB limit');
+        }
+        final body = utf8.decode(res.bodyBytes, allowMalformed: true);
+        final repoBase = url.toLowerCase().endsWith('.json')
+            ? url.substring(0, url.lastIndexOf('/'))
+            : baseStr;
+        return SourceExtensionConfig.parseIndexJson(body, repoBaseUrl: repoBase);
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    throw lastErr ?? Exception('Could not fetch extension repository');
+  }
+
+  /// Installs or updates an extension directly inside Koma (no external APKs).
+  Future<void> installExtension(
+    SourceExtensionConfig ext, {
+    bool autoDetectIfGeneric = true,
+  }) async {
+    await SourceRegistry.instance.init();
+    final initial = ext.toCustomSourceConfig();
+    await SourceRegistry.instance.installCustom(initial);
+    sourcesRevision.value++;
+    AppLogger.instance.info(
+      'SOURCES',
+      'Installed in-app extension: ${ext.name} (v${ext.version})',
+    );
+
+    if (autoDetectIfGeneric &&
+        ext.preset == SitePreset.generic &&
+        ext.selectors.isEmpty) {
+      unawaited(() async {
+        try {
+          final detected = await buildCustomConfigFromUrl(
+            rawUrl: ext.baseUrl,
+            name: ext.name,
+            langs: ext.langs,
+          ).timeout(const Duration(seconds: 15));
+          final merged = CustomSourceConfig(
+            id: initial.id,
+            name: initial.name,
+            baseUrl: initial.baseUrl,
+            langs: initial.langs,
+            description: detected.description,
+            preset: detected.preset,
+            selectors: {
+              ...initial.selectors,
+              ...detected.selectors,
+            },
+            version: initial.version,
+            iconUrl: initial.iconUrl,
+          );
+          await SourceRegistry.instance.installCustom(merged);
+          sourcesRevision.value++;
+        } catch (_) {}
+      }());
+    }
+  }
+
+  /// Imports one or more extensions from raw JSON into Koma.
+  Future<int> importExtensionJson(String rawJson) async {
+    final list = SourceExtensionConfig.parseIndexJson(rawJson);
+    for (final ext in list) {
+      await installExtension(ext, autoDetectIfGeneric: false);
+    }
+    return list.length;
   }
 }

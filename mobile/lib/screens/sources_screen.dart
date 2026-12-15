@@ -4,6 +4,7 @@ import '../models/manga.dart';
 import '../services/local_db.dart';
 import '../services/source_catalog_service.dart';
 import '../widgets/group_dialogs.dart';
+import 'sources/extension_repo_sheet.dart';
 import 'sources/source_card.dart';
 import 'sources/source_dialogs.dart';
 
@@ -241,6 +242,14 @@ class _SourcesScreenState extends State<SourcesScreen> {
                       child: Text('Manage Groups...'),
                     ),
                   ],
+                ),
+                IconButton(
+                  icon: const Icon(Icons.extension_outlined),
+                  tooltip: 'Extension Repositories',
+                  onPressed: () async {
+                    await showExtensionRepoSheet(context);
+                    await _load();
+                  },
                 ),
                 IconButton(
                   icon: const Icon(Icons.add_link),
