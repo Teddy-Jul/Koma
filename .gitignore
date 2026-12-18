@@ -1,3 +1,16 @@
+# Kotlin / Android / Gradle
+**/.gradle/
+**/.kotlin/
+**/build/
+**/local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+.idea/
+captures/
+scripts/*ps1
+
 # Rust backend
 backend/target/
 backend/custom_sources.json
